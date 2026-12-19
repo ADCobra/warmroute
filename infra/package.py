@@ -4,14 +4,12 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 here = Path(__file__).resolve().parent
 root = here.parent
-dist = root / "backend" / "dist"
-sources = list((root / "backend" / "src").glob("*.ts")) + [root / "shared" / "contract.ts"]
-compiled = [dist / p.relative_to(root).with_suffix(".js") for p in sources]
-for source, output in zip(sources, compiled):
-    if not output.is_file() or source.stat().st_mtime > output.stat().st_mtime:
-        raise SystemExit("Run npm test in backend/ before packaging")
+bundle = root / "backend" / "dist-lambda" / "handler.js"
+sources = list((root / "backend" / "src").glob("*.ts")) + list((root / "shared").rglob("*.ts"))
+if not bundle.is_file() or any(s.stat().st_mtime > bundle.stat().st_mtime for s in sources):
+    raise SystemExit("Run npm test and npm run bundle in backend/ before packaging")
 
-files = compiled + [here / "template.yaml", here / "deploy.sh",
+files = [bundle, here / "template.yaml", here / "deploy.sh",
                     root / "backend" / "scripts" / "seed.mjs",
                     root / "backend" / "scripts" / "race-test.mjs"]
 archive = here / "warmroute-cloudshell.zip"

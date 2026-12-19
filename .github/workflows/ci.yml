@@ -1,0 +1,24 @@
+name: CI
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Backend tests and Lambda bundle
+        working-directory: backend
+        run: npm ci && npm test && npm run bundle
+      - name: 100 simultaneous claims against the local API
+        working-directory: backend
+        run: |
+          node dist/backend/scripts/local.js &
+          sleep 2
+          node scripts/race-test.mjs http://127.0.0.1:8787
+      - name: Frontend type check and build
+        working-directory: frontend
+        run: npm ci && npm run build

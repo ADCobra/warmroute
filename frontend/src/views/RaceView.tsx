@@ -8,7 +8,7 @@ export function RaceView({ state }: { state: State }) {
   const [left, right] = [state.volunteers[0], state.volunteers[1]];
   const [notices, setNotices] = useState<Record<string, PhoneNotice | null>>({});
   const [running, setRunning] = useState(false);
-  const [stress, setStress] = useState<{ ok: number; rejected: number; ms: number; bundle: string; winner: string } | null>(null);
+  const [stress, setStress] = useState<{ ok: number; rejected: number; errors: number; ms: number; bundle: string; winner: string } | null>(null);
 
   const target = state.bundles.find((b) => b.status === 'available' && b.shelterId && b.item === 'blanket');
 
@@ -43,22 +43,25 @@ export function RaceView({ state }: { state: State }) {
     if (!target) return;
     setRunning(true);
     setStress(null);
-    // 100 different (simulated) volunteers claim the same bundle at once.
+    // 100 claims on the same bundle at once, spread over the demo volunteers,
+    // each with its own request id (the same check as backend/scripts/race-test.mjs).
     const t0 = performance.now();
     const results = await Promise.allSettled(
       Array.from({ length: 100 }, (_, i) =>
-        api.claim(target.id, { volunteerId: `race-${i + 1}`, requestId: newRequestId() }),
+        api.claim(target.id, { volunteerId: state.volunteers[i % state.volunteers.length].id, requestId: newRequestId() }),
       ),
     );
     const ms = Math.round(performance.now() - t0);
     const ok = results.filter((r) => r.status === 'fulfilled');
+    const duplicates = results.filter((r) => r.status === 'rejected' && r.reason instanceof ClaimConflictError).length;
     const winner = ok[0]?.status === 'fulfilled' ? ok[0].value.volunteerId : undefined;
     setStress({
       ok: ok.length,
-      rejected: results.length - ok.length,
+      rejected: duplicates,
+      errors: results.length - ok.length - duplicates,
       ms,
       bundle: target.id,
-      winner: winner ? `simulated volunteer #${winner.replace('race-', '')}` : '—',
+      winner: state.volunteers.find((v) => v.id === winner)?.name ?? '—',
     });
     // Put the bundle back so the demo can continue.
     if (winner) await api.release(target.id, { volunteerId: winner }).catch(() => undefined);
@@ -100,7 +103,9 @@ export function RaceView({ state }: { state: State }) {
           <div className="stress-num bad">{stress.rejected}</div>
           <div>
             rejected as duplicates
-            <div className="muted small">100 requests in {stress.ms} ms</div>
+            <div className="muted small">
+              100 requests in {stress.ms} ms{stress.errors ? ` · ${stress.errors} other errors` : ''}
+            </div>
           </div>
         </div>
       )}

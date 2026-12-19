@@ -1,6 +1,11 @@
 # WarmRoute backend
 
 Use Node 22 or later. From backend/ run `npm install`, then `npm test`.
+`npm run bundle` builds the single-file Lambda in dist-lambda/ (esbuild).
+
+The engine itself (allocation, claims, re-planning, check-in parsing) lives in
+`shared/engine/` so the browser demo runs exactly the same code. This folder
+adds the DynamoDB store, the Bedrock check-in reader and the Lambda handler.
 Run `npm run local` for an in-memory HTTP server on http://127.0.0.1:8787.
 The frontend can use that value as VITE_API_URL. The dev server loses its
 data when restarted. Lambda uses DynamoDB exclusively.
@@ -32,13 +37,30 @@ and assigned bundles also count toward coverage when planning new shipments.
 The allocator never moves an in-transit or delivered bundle. A volunteer can
 explicitly cancel in transit, which returns it to its collection point.
 
-The lowest covered fraction gets the next whole bundle. Ties use the share
+Re-plans are stable: bundles keep their destination unless the shelter no
+longer needs them at all, or (for unclaimed bundles only) another shelter is at
+least 15 percentage points further behind. `lastPlan` in the state lists what
+moved and how many bundles kept their destination.
+For a fresh plan, the lowest covered fraction gets the next whole bundle. Ties use the share
 of children and older adults plus 0.25 for outdoor shelters, then direct
 distance from the collection point. An indivisible bundle may overshoot a
 small remaining need. Excess bundles lose their destination when everyone
 is covered. A forecast override persists until a demo reset. The live
 forecast uses the Ranchi daily minimum from [Open-Meteo](https://open-meteo.com/)
 in India time and refreshes hourly. If unavailable, it uses 8 °C.
+
+## Sandboxes and check-ins
+
+Each request may carry `x-warmroute-sandbox`. Each sandbox is its own DynamoDB
+item (`sbx#<id>`) with a 3-day TTL, so judges never reset each other's demo.
+The scheduled sweep looks after the shared `live` item; sandboxes release
+expired claims the next time they are read.
+
+`POST /shelters/{id}/checkin` sends the caretaker's text to Claude on Amazon
+Bedrock (`bedrock-mantle`, model from `BEDROCK_MODEL_ID`) with a JSON schema,
+and returns a proposal only. Nothing changes until `/headcount` is called. If
+Bedrock fails, times out or is not enabled, the keyword reader in
+`shared/engine/checkin.ts` answers instead.
 
 ## Writes and retries
 

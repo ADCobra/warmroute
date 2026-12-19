@@ -1,4 +1,4 @@
-import type { Forecast } from '../../shared/contract';
+import type { Forecast } from '../contract';
 
 export async function weather(now: string, get = fetch): Promise<Forecast> {
   const url = 'https://api.open-meteo.com/v1/forecast?latitude=23.3441&longitude=85.3096' +

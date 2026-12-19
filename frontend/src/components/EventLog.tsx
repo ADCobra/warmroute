@@ -9,6 +9,7 @@ const ICON: Record<string, string> = {
   rebalance: '🔁',
   weather: '🌡️',
   cancel: '↩️',
+  checkin: '💬',
   info: '•',
 };
 

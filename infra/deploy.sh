@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export AWS_REGION=ap-south-1 AWS_DEFAULT_REGION=ap-south-1 SAM_CLI_TELEMETRY=0
-test -f ../backend/dist/backend/src/handler.js || (cd ../backend && npm install && npm test)
+test -f ../backend/dist-lambda/handler.js || (cd ../backend && npm install && npm test && npm run bundle)
 sam validate --template-file template.yaml --region "$AWS_REGION"
 sam deploy --template-file template.yaml --stack-name warmroute-demo --resolve-s3 \
   --region "$AWS_REGION" --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --no-confirm-changeset

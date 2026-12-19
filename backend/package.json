@@ -7,10 +7,15 @@
     "test": "npm run build && node --test dist/backend/test/*.test.js",
     "local": "npm run build && node dist/backend/scripts/local.js",
     "seed": "node scripts/seed.mjs",
-    "race-test": "node scripts/race-test.mjs"
+    "race-test": "node scripts/race-test.mjs",
+    "bundle": "esbuild src/handler.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist-lambda/handler.js --external:@aws-sdk/client-dynamodb --external:@aws-sdk/lib-dynamodb --log-level=warning"
   },
   "devDependencies": {
     "@types/node": "22.15.30",
+    "esbuild": "^0.28.2",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@anthropic-ai/bedrock-sdk": "^1.4.0"
   }
 }

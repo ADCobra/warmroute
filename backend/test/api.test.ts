@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Bundle, State, Forecast } from '../../shared/contract';
-import { allocate } from '../src/allocate';
-import { seed } from '../src/seed';
+import { allocate } from '../../shared/engine/allocate';
+import { seed } from '../../shared/engine/seed';
 import { transaction, type Snapshot } from '../src/store';
-import { service, route } from '../src/service';
+import { service, route } from '../../shared/engine/service';
+import { readCheckin } from '../../shared/engine/checkin';
 import { http } from '../src/handler';
-import { weather } from '../src/weather';
+import { weather } from '../../shared/engine/weather';
 import { memory } from '../scripts/memory';
 
 const at = '2026-12-18T00:00:00.000Z';
@@ -17,11 +18,12 @@ const claim = { ...user, requestId: 'c1' };
 
 function fixture() {
   let now = at;
-  const run = service(memory(), () => now, async () => ({ ...forecast, fetchedAt: now }));
+  const run = service(memory(), { clock: () => now, fetchWeather: async () => ({ ...forecast, fetchedAt: now }) });
   return {
     advance(minutes: number) { now = new Date(Date.parse(now) + minutes * 60_000).toISOString(); },
     state: () => run({ action: 'state' }) as Promise<State>,
-    post: (path: string, body: Record<string, unknown>) => run(route('POST', path, body)),
+    post: (path: string, body: Record<string, unknown>, sandbox?: string) => run({ ...route('POST', path, body), sandbox }),
+    sandboxState: (sandbox: string) => run({ action: 'state', sandbox }) as Promise<State>,
     tick: () => run({ action: 'tick' }),
     run
   };
@@ -90,7 +92,9 @@ test('100 concurrent distinct claims, retry winner and suggest the closest alter
   for (const r of results.filter(r => r.statusCode === 409)) {
     assert.deepEqual(JSON.parse(r.body), { error: 'ALREADY_CLAIMED', alternativeBundleId: 'B2' });
   }
-  assert.deepEqual(await http(calls[winner], f.run), results[winner]);
+  const again = await http(calls[winner], f.run);
+  assert.deepEqual([again.statusCode, again.body], [results[winner].statusCode, results[winner].body]);
+  assert.match(decodeURIComponent(again.headers['x-wr-outcome']), /idempotent/);
   assert.equal((await f.state()).bundles[0].version, 2);
 });
 
@@ -167,4 +171,98 @@ test('Open-Meteo accepts zero degrees and falls back on missing data', async () 
   assert.equal(cold.minTempC, 0);
   assert.equal(cold.source, 'open-meteo');
   assert.deepEqual(await weather(at, async () => Response.json({})), forecast);
+});
+
+const blanketsTo = (s: State, shelterId: string) =>
+  s.bundles.filter(b => b.item === 'blanket' && b.shelterId === shelterId).map(b => b.id);
+
+test('outside donation moves only the bundles that have to move, and records the change', async () => {
+  const f = fixture();
+  const before = await f.state();
+  const a = before.shelters[0];
+  const s = await f.post(`/shelters/${a.id}/external-donation`, { item: 'blanket', quantity: 20, requestId: 'd' }) as State;
+  const moved = s.lastPlan!.moved;
+  const changed = s.bundles.filter((b, i) => b.shelterId !== before.bundles[i].shelterId);
+  assert.ok(moved.length > 0, 'something should move after A receives 20 blankets');
+  assert.equal(moved.length, changed.length);
+  assert.ok(moved.every(m => m.from === a.id), 'only bundles headed to the shelter that got help are redirected');
+  assert.ok(s.lastPlan!.trigger.includes('20 blankets'));
+  assert.equal(s.lastPlan!.kept + moved.length, s.bundles.filter(b => b.shelterId).length);
+  // Every moved bundle explains the redirect and keeps a history entry for donors.
+  for (const m of moved) {
+    assert.match(s.allocations.find(x => x.bundleId === m.bundleId)!.reason, /Redirected/);
+    assert.equal(s.bundles.find(b => b.id === m.bundleId)!.history!.at(-1)!.status, 'redirected');
+  }
+  // A fresh plan from scratch would have changed more destinations or the same: never fewer.
+  const scratch = allocate(s).bundles;
+  const scratchChanges = scratch.filter((b, i) => b.shelterId !== before.bundles[i].shelterId).length;
+  assert.ok(changed.length <= scratchChanges);
+});
+
+test('small changes do not redirect anyone, and claimed bundles stay put unless surplus', async () => {
+  const f = fixture();
+  const before = await f.state();
+  const claimed = await f.post('/bundles/B1/claim', claim) as Bundle;
+  const s = await f.post(`/shelters/${before.shelters[1].id}/external-donation`, { item: 'blanket', quantity: 1, requestId: 'tiny' }) as State;
+  assert.equal(s.lastPlan!.moved.length, 0);
+  assert.deepEqual(blanketsTo(s, 'sh-a'), blanketsTo(before, 'sh-a'));
+  const target = claimed.shelterId!;
+  const flooded = await f.post(`/shelters/${target}/external-donation`, { item: 'blanket', quantity: 500, requestId: 'flood' }) as State;
+  const b1 = flooded.bundles.find(b => b.id === 'B1')!;
+  assert.notEqual(b1.shelterId, target, 'a claimed bundle is redirected when its shelter no longer needs it');
+  assert.equal(b1.status, 'claimed');
+});
+
+test('each sandbox is a private copy of the demo', async () => {
+  const f = fixture();
+  await f.post('/bundles/B1/claim', claim, 'judge-one');
+  assert.equal((await f.sandboxState('judge-one')).bundles[0].status, 'claimed');
+  assert.equal((await f.sandboxState('judge-two')).bundles[0].status, 'available');
+  assert.equal((await f.state()).bundles[0].status, 'available');
+  await f.post('/demo/reset', {}, 'judge-two');
+  assert.equal((await f.sandboxState('judge-one')).bundles[0].status, 'claimed');
+  await assert.rejects(f.sandboxState('Bad Id!'), /INVALID_SANDBOX/);
+});
+
+test('sandbox claims expire on read without the scheduled sweep', async () => {
+  const f = fixture();
+  await f.post('/bundles/B1/claim', claim, 'sbx-1');
+  f.advance(16);
+  const s = await f.sandboxState('sbx-1');
+  assert.equal(s.bundles[0].status, 'available');
+  assert.deepEqual(s.bundles[0].history!.map(h => h.status), ['available', 'claimed', 'available']);
+});
+
+test('Hinglish and Hindi check-ins are read without AI, and a confirmed headcount re-plans', async () => {
+  const current = { people: { adults: 1, children: 1, elderly: 1 }, kind: 'indoor' as const };
+  assert.deepEqual(readCheckin('aaj raat 30 log hain, 6 bacche, 4 buzurg, sab bahar so rahe', current),
+    { people: { adults: 20, children: 6, elderly: 4 }, kind: 'outdoor', summary: '30 people (6 children, 4 older adults, 20 other adults), sleeping outdoors.' });
+  assert.deepEqual(readCheckin('बच्चे १२ और बुजुर्ग पाँच', current).people, { adults: 1, children: 12, elderly: 5 });
+  assert.equal(readCheckin('hall mein sab andar hain', { ...current, kind: 'outdoor' }).kind, 'indoor');
+
+  const f = fixture();
+  const proposal = await f.post('/shelters/sh-c/checkin', { text: 'bacche das, buzurg 3, 20 log' });
+  assert.equal((proposal as { source: string }).source, 'rules');
+  const before = await f.state();
+  const s = await f.post('/shelters/sh-c/headcount', { people: { adults: 40, children: 10, elderly: 5 }, kind: 'outdoor', requestId: 'h1' }) as State;
+  assert.equal(s.statuses.find(x => x.shelterId === 'sh-c' && x.item === 'blanket')!.need, 55);
+  assert.ok(s.events[0].kind === 'rebalance' || s.events[0].kind === 'checkin');
+  assert.notDeepEqual(before.shelters[2].people, s.shelters[2].people);
+  assert.throws(() => route('POST', '/shelters/sh-c/headcount', { people: { adults: -1, children: 0, elderly: 0 }, kind: 'outdoor', requestId: 'x' }), /INVALID_HEADCOUNT/);
+});
+
+test('responses carry trace headers for the Under the hood panel', async () => {
+  const f = fixture();
+  await f.state();
+  const call = (requestId: string, volunteerId: string) => http({
+    requestContext: { http: { method: 'POST', path: '/bundles/B1/claim' } },
+    body: JSON.stringify({ volunteerId, requestId })
+  }, f.run, 'In-memory store');
+  const [one, two] = await Promise.all([call('r1', 'vol-riya'), call('r2', 'vol-aman')]);
+  const lost = one.statusCode === 409 ? one : two;
+  assert.equal(lost.statusCode, 409);
+  assert.match(decodeURIComponent(lost.headers['x-wr-outcome']), /already claimed|already holds/);
+  const won = one.statusCode === 200 ? one : two;
+  assert.equal(won.headers['x-wr-store'], 'In-memory store');
+  assert.match(decodeURIComponent(won.headers['x-wr-outcome']), /conditional write succeeded/);
 });

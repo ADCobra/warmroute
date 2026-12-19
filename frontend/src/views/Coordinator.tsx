@@ -1,10 +1,12 @@
 import { useCallback, useState } from 'react';
-import { ITEMS, perPersonFor, type Item, type State } from '../../../shared/contract';
+import { ITEMS, perPersonFor, type CheckinProposal, type Item, type State } from '../../../shared/contract';
+import { totalPeople } from '../../../shared/engine/allocate';
 import { api, newRequestId } from '../api';
 import { ReliefMap } from '../components/ReliefMap';
 import { CoverageBar } from '../components/CoverageBar';
 import { EventLog } from '../components/EventLog';
-import { totalPeople } from '../mock/allocate';
+import { ImpactStrip } from '../components/ImpactStrip';
+import { PlanChange } from '../components/PlanChange';
 import { plural } from '../format';
 
 export function Coordinator({ state }: { state: State }) {
@@ -40,6 +42,8 @@ export function Coordinator({ state }: { state: State }) {
       </section>
 
       <aside className="panel">
+        <Intro />
+        <ImpactStrip state={state} />
         <div className={`card tonight ${cold ? 'cold' : ''}`}>
           <div>
             <div className="eyebrow">Tonight in Ranchi</div>
@@ -64,6 +68,8 @@ export function Coordinator({ state }: { state: State }) {
 
         {error && <div className="alert">{error}</div>}
 
+        <PlanChange state={state} />
+
         <h2 className="section-title">Shelters</h2>
         {state.shelters.map((s) => (
           <ShelterCard
@@ -75,6 +81,9 @@ export function Coordinator({ state }: { state: State }) {
             busy={busy !== null}
             onDonation={(item, qty) =>
               run(`don-${s.id}`, () => api.externalDonation(s.id, { item, quantity: qty, requestId: newRequestId() }))
+            }
+            onHeadcount={(p) =>
+              run(`head-${s.id}`, () => api.updateHeadcount(s.id, { people: p.people, kind: p.kind, requestId: newRequestId() }))
             }
           />
         ))}
@@ -126,6 +135,7 @@ function ShelterCard({
   onSelect,
   busy,
   onDonation,
+  onHeadcount,
 }: {
   state: State;
   shelterId: string;
@@ -133,6 +143,7 @@ function ShelterCard({
   onSelect: () => void;
   busy: boolean;
   onDonation: (item: Item, qty: number) => void;
+  onHeadcount: (p: CheckinProposal) => void;
 }) {
   const s = state.shelters.find((x) => x.id === shelterId)!;
   const [open, setOpen] = useState(false);
@@ -160,6 +171,7 @@ function ShelterCard({
         </div>
       )}
       <div onClick={(e) => e.stopPropagation()}>
+        <Checkin shelterId={s.id} busy={busy} onConfirm={onHeadcount} />
         {!open ? (
           <button className="btn small ghost" onClick={() => setOpen(true)}>
             + Record donation from another group
@@ -235,6 +247,119 @@ function PlanList({ state }: { state: State }) {
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+function Intro() {
+  const [hidden, setHidden] = useState(() => localStorage.getItem('warmroute.intro') === 'hidden');
+  if (hidden) return null;
+  return (
+    <div className="card intro">
+      <div className="row between">
+        <b>What am I looking at?</b>
+        <button
+          className="x"
+          aria-label="Hide"
+          onClick={() => {
+            localStorage.setItem('warmroute.intro', 'hidden');
+            setHidden(true);
+          }}
+        >
+          ×
+        </button>
+      </div>
+      <ol className="small">
+        <li>
+          <b>The map</b> shows donated bundles (collection points) and the night shelters they are planned for.
+        </li>
+        <li>
+          <b>Coverage bars</b> show how much of each shelter's need tonight is covered. Below 5 °C everyone needs two of each item.
+        </li>
+        <li>
+          Try <b>Story mode</b> in the top bar, or open the <b>Volunteer</b> phone in a second tab. This is your own private copy
+          of the demo, so experiment freely.
+        </li>
+      </ol>
+    </div>
+  );
+}
+
+/** Caretaker check-in: free text in English, Hinglish or Hindi, read by Bedrock, confirmed by a human. */
+function Checkin({ shelterId, busy, onConfirm }: { shelterId: string; busy: boolean; onConfirm: (p: CheckinProposal) => void }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const [reading, setReading] = useState(false);
+  const [proposal, setProposal] = useState<CheckinProposal | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (!open) {
+    return (
+      <button className="btn small ghost" onClick={() => setOpen(true)}>
+        💬 Shelter check-in (Hinglish OK)
+      </button>
+    );
+  }
+  async function read() {
+    setReading(true);
+    setError(null);
+    try {
+      setProposal(await api.parseCheckin(shelterId, { text }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReading(false);
+    }
+  }
+  const close = () => {
+    setOpen(false);
+    setProposal(null);
+    setText('');
+  };
+  return (
+    <div className="checkin">
+      <textarea
+        rows={2}
+        value={text}
+        placeholder="e.g. aaj raat 30 log hain, 6 bacche, 4 buzurg, sab bahar so rahe"
+        onChange={(e) => {
+          setText(e.target.value);
+          setProposal(null);
+        }}
+        aria-label="Check-in message"
+      />
+      {!proposal ? (
+        <div className="row gap">
+          <button className="btn small" disabled={reading || !text.trim()} onClick={read}>
+            {reading ? 'Reading…' : 'Read it'}
+          </button>
+          <button className="btn small ghost" onClick={close}>
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <div className="proposal">
+          <div className="small">
+            <span className="chip">{proposal.source === 'bedrock' ? 'Read by Claude on Amazon Bedrock' : 'Read by built-in parser'}</span>
+          </div>
+          <div>{proposal.summary}</div>
+          <div className="row gap">
+            <button
+              className="btn small good"
+              disabled={busy}
+              onClick={() => {
+                onConfirm(proposal);
+                close();
+              }}
+            >
+              Confirm and re-plan
+            </button>
+            <button className="btn small ghost" onClick={() => setProposal(null)}>
+              Edit
+            </button>
+          </div>
+        </div>
+      )}
+      {error && <div className="alert small">{error}</div>}
     </div>
   );
 }

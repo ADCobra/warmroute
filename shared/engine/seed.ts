@@ -1,4 +1,4 @@
-import type { State, Forecast, Bundle } from '../../shared/contract';
+import type { State, Forecast, Bundle } from '../contract';
 import { allocate } from './allocate';
 
 // Fictional records. Keep IDs aligned with the frontend demo.
@@ -37,5 +37,7 @@ export function seed(forecast: Forecast, at: string): State {
       { id: 'vol-kabir', name: 'Kabir', lat: 23.3452, lng: 85.3141 }
     ]
   };
-  return { ...state, ...allocate(state) };
+  const planned = { ...state, ...allocate(state) };
+  for (const b of planned.bundles) b.history = [{ at, status: 'available', shelterId: b.shelterId }];
+  return planned;
 }

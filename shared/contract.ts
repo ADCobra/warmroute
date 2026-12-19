@@ -1,7 +1,7 @@
 /**
  * WarmRoute API contract.
  *
- * Shared by frontend/ and backend/.
+ * Shared by frontend/ (Claude) and backend/ (Codex).
  * Change this file only with the team's agreement, and update docs/api-contract.md with it.
  */
 
@@ -57,6 +57,16 @@ export interface Bundle {
   shelterId?: string;
   /** Increments on every write; used for optimistic concurrency. */
   version: number;
+  /** What happened to this bundle, oldest first (for the donor tracking page). */
+  history?: BundleEvent[];
+}
+
+export interface BundleEvent {
+  at: string;
+  /** Status after the change, or 'redirected' when only the destination changed. */
+  status: BundleStatus | 'redirected';
+  shelterId?: string;
+  volunteerId?: string;
 }
 
 export interface Allocation {
@@ -86,7 +96,17 @@ export interface Forecast {
 export interface EventLogEntry {
   at: string;
   text: string;
-  kind?: 'info' | 'claim' | 'conflict' | 'delivery' | 'donation' | 'rebalance' | 'weather' | 'cancel';
+  kind?: 'info' | 'claim' | 'conflict' | 'delivery' | 'donation' | 'rebalance' | 'weather' | 'cancel' | 'checkin';
+}
+
+/** What the last re-plan changed. Shows that only the bundles that had to move were moved. */
+export interface PlanChange {
+  at: string;
+  /** What triggered the re-plan, e.g. "Outside donation of 20 blankets to Station Road Night Shelter". */
+  trigger: string;
+  moved: { bundleId: string; from?: string; to?: string }[];
+  /** Planned bundles that kept their destination. */
+  kept: number;
 }
 
 export interface State {
@@ -100,6 +120,7 @@ export interface State {
   /** Newest first. */
   events: EventLogEntry[];
   updatedAt: string;
+  lastPlan?: PlanChange;
 }
 
 /* ---------- Requests and responses ---------- */
@@ -135,6 +156,28 @@ export interface ForecastOverrideRequest {
   minTempC: number;
 }
 
+/** A shelter caretaker's one-line check-in, e.g. "aaj raat 30 log, 6 bacche, 4 buzurg, sab bahar so rahe". */
+export interface CheckinRequest {
+  text: string;
+}
+
+/** Structured reading of a check-in, shown back for confirmation before anything changes. */
+export interface CheckinProposal {
+  shelterId: string;
+  people: People;
+  kind: ShelterKind;
+  /** 'bedrock' = Claude on Amazon Bedrock read it; 'rules' = built-in keyword parser (fallback). */
+  source: 'bedrock' | 'rules';
+  /** Short plain-English summary of what was understood. */
+  summary: string;
+}
+
+export interface HeadcountRequest {
+  people: People;
+  kind: ShelterKind;
+  requestId: string;
+}
+
 export interface ApiError {
   error: string;
   message?: string;
@@ -156,6 +199,11 @@ export function perPersonFor(minTempC: number): number {
  * POST /shelters/{id}/external-donation  ExternalDonationRequest -> 200 State
  * POST /demo/reset                                    -> 200 State
  * POST /demo/forecast          ForecastOverrideRequest -> 200 State
+ * POST /shelters/{id}/checkin  CheckinRequest         -> 200 CheckinProposal (reads only, changes nothing)
+ * POST /shelters/{id}/headcount HeadcountRequest      -> 200 State
+ *
+ * Optional header x-warmroute-sandbox: <id> gives each visitor a private copy of the demo.
+ * Without it, requests use the shared 'live' demo.
  */
 export interface WarmRouteApi {
   getState(): Promise<State>;
@@ -166,6 +214,8 @@ export interface WarmRouteApi {
   externalDonation(shelterId: string, body: ExternalDonationRequest): Promise<State>;
   resetDemo(): Promise<State>;
   setForecast(body: ForecastOverrideRequest): Promise<State>;
+  parseCheckin(shelterId: string, body: CheckinRequest): Promise<CheckinProposal>;
+  updateHeadcount(shelterId: string, body: HeadcountRequest): Promise<State>;
 }
 
 /** Thrown by API clients for a 409 on claim. */

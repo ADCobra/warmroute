@@ -1,41 +1,31 @@
-import { ApiFailure, route, service } from './service';
+import { handle } from '../../shared/engine/http';
+import { service } from '../../shared/engine/service';
+import { bedrockParser } from './bedrock';
 import { dynamo } from './store';
 
 interface HttpEvent {
-  requestContext: { http: { method: string; path: string } };
+  requestContext: { http: { method: string; path: string }; requestId?: string };
+  headers?: Record<string, string | undefined>;
   body?: string;
   isBase64Encoded?: boolean;
 }
 
-const headers = {
-  'content-type': 'application/json', 'cache-control': 'no-store',
-  'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET,POST,OPTIONS',
-  'access-control-allow-headers': 'content-type'
-};
-
-export async function http(event: HttpEvent, run: ReturnType<typeof service>) {
+export function http(event: HttpEvent, run: ReturnType<typeof service>, store = 'DynamoDB') {
   const { method, path } = event.requestContext.http;
-  if (method === 'OPTIONS') return { statusCode: 204, headers, body: '' };
-  try {
-    let raw = event.body || '{}';
-    if (event.isBase64Encoded) raw = Buffer.from(raw, 'base64').toString('utf8');
-    if (raw.length > 8192) throw new ApiFailure(413, { error: 'TOO_LARGE' });
-    const data = JSON.parse(raw);
-    if (!data || Array.isArray(data) || typeof data !== 'object') throw new SyntaxError();
-    const result = await run(route(method, path, data));
-    return { statusCode: 200, headers, body: JSON.stringify(result) };
-  } catch (e) {
-    if (e instanceof ApiFailure) return { statusCode: e.status, headers, body: JSON.stringify(e.body) };
-    if (e instanceof SyntaxError) return { statusCode: 400, headers, body: '{"error":"INVALID_JSON"}' };
-    console.error(e);
-    return { statusCode: 500, headers, body: '{"error":"INTERNAL_ERROR"}' };
-  }
+  let body = event.body;
+  if (body && event.isBase64Encoded) body = Buffer.from(body, 'base64').toString('utf8');
+  return handle(run, {
+    method, path, body, store,
+    sandbox: event.headers?.['x-warmroute-sandbox'],
+    requestId: event.requestContext.requestId,
+  });
 }
 
 let app: ReturnType<typeof service>;
 export async function handler(event: HttpEvent | { source: 'aws.events' }) {
-  app ??= service(dynamo(process.env.TABLE_NAME!));
+  app ??= service(dynamo(process.env.TABLE_NAME!), { parseCheckin: bedrockParser });
   if ('source' in event && event.source === 'aws.events') {
+    // Sweeps the shared demo. Private sandboxes release expired claims when they are next read.
     await app({ action: 'tick' });
     return;
   }

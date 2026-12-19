@@ -1,6 +1,11 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: WarmRoute Ranchi winter relief demo
+Parameters:
+  BedrockModelId:
+    Type: String
+    Default: anthropic.claude-opus-5-5
+    Description: Claude model on Amazon Bedrock (bedrock-mantle) used to read shelter check-ins
 Resources:
   Relief:
     Type: AWS::DynamoDB::Table
@@ -12,6 +17,10 @@ Resources:
       KeySchema:
         - AttributeName: pk
           KeyType: HASH
+      # Private demo sandboxes and their request receipts clean themselves up after 3 days.
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
   Api:
     Type: AWS::Serverless::HttpApi
     Properties:
@@ -19,26 +28,31 @@ Resources:
       CorsConfiguration:
         AllowOrigins: ['*']
         AllowMethods: [GET, POST, OPTIONS]
-        AllowHeaders: [content-type]
+        AllowHeaders: [content-type, x-warmroute-sandbox]
+        ExposeHeaders: [x-wr-request-id, x-wr-store, x-wr-attempts, x-wr-conflicts, x-wr-outcome, x-wr-ms]
       DefaultRouteSettings:
         ThrottlingBurstLimit: 150
         ThrottlingRateLimit: 100
   WarmRoute:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: ../backend/dist/
-      Handler: backend/src/handler.handler
+      CodeUri: ../backend/dist-lambda/
+      Handler: handler.handler
       Runtime: nodejs22.x
       Timeout: 20
       MemorySize: 256
       Environment:
         Variables:
           TABLE_NAME: !Ref Relief
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
       Policies:
         - Statement:
             - Effect: Allow
               Action: [dynamodb:GetItem, dynamodb:PutItem]
               Resource: !GetAtt Relief.Arn
+            - Effect: Allow
+              Action: [bedrock-mantle:CreateInference]
+              Resource: '*'
       Events:
         State:
           Type: HttpApi
@@ -64,6 +78,12 @@ Resources:
         Forecast:
           Type: HttpApi
           Properties: {ApiId: !Ref Api, Method: POST, Path: /demo/forecast}
+        Checkin:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/shelters/{id}/checkin'}
+        Headcount:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/shelters/{id}/headcount'}
         Expiry:
           Type: Schedule
           Properties:

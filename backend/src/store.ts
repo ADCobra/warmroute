@@ -1,15 +1,7 @@
-import type { Bundle, State } from '../../shared/contract';
+import type { Guard, Receipt, Snapshot, Store } from '../../shared/engine/types';
+export type { Guard, Receipt, Snapshot, Store };
 
-export type Snapshot = { pk: 'live'; revision: string; generation: string; state: State };
-export type Receipt = { pk: string; fingerprint: string; result: Bundle | State };
-export type Guard = { index: number; at: string; action: 'claim' | 'pickup' | 'expire' };
-export interface Store {
-  read(): Promise<Snapshot | undefined>;
-  receipt(key: string): Promise<Receipt | undefined>;
-  save(previous: Snapshot | undefined, next: Snapshot, receipt?: Receipt, guard?: Guard): Promise<boolean>;
-}
-
-// The small demo fits in one item. A revision check protects every allocation
+// Each demo (the shared 'live' one or a visitor's sandbox) fits in one item. A revision check protects every allocation
 // and the transaction commits the request receipt with its exact response.
 export function transaction(table: string, previous: Snapshot | undefined,
   next: Snapshot, receipt?: Receipt, guard?: Guard) {
@@ -54,7 +46,8 @@ export function dynamo(table: string): Store {
     return output.Item;
   }
   return {
-    read: () => get('live'),
+    name: 'DynamoDB',
+    read: get,
     receipt: get,
     async save(previous, next, receipt, guard) {
       try {
