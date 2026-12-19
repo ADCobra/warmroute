@@ -1,0 +1,79 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: WarmRoute Ranchi winter relief demo
+Resources:
+  Relief:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: '$default'
+      CorsConfiguration:
+        AllowOrigins: ['*']
+        AllowMethods: [GET, POST, OPTIONS]
+        AllowHeaders: [content-type]
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 150
+        ThrottlingRateLimit: 100
+  WarmRoute:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist/
+      Handler: backend/src/handler.handler
+      Runtime: nodejs22.x
+      Timeout: 20
+      MemorySize: 256
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref Relief
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt Relief.Arn
+      Events:
+        State:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: GET, Path: /state}
+        Claim:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/bundles/{id}/claim'}
+        Pickup:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/bundles/{id}/pickup'}
+        Deliver:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/bundles/{id}/deliver'}
+        Release:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/bundles/{id}/release'}
+        Donation:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/shelters/{id}/external-donation'}
+        Reset:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: /demo/reset}
+        Forecast:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: /demo/forecast}
+        Expiry:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 minute)
+            Enabled: true
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${WarmRoute}'
+      RetentionInDays: 7
+Outputs:
+  ApiUrl:
+    Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
