@@ -1,0 +1,27 @@
+{
+  "name": "@warmroute/sdk",
+  "version": "0.1.0",
+  "description": "TypeScript client for the WarmRoute API, generated from docs/openapi.yaml",
+  "type": "module",
+  "license": "MIT",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "generate": "openapi-typescript ../docs/openapi.yaml -o src/schema.ts && node scripts/generate.mjs && node scripts/unchanged.mjs --write",
+    "check": "openapi-typescript ../docs/openapi.yaml -o src/schema.ts && node scripts/generate.mjs && node scripts/unchanged.mjs",
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "openapi-typescript": "^7.13.0",
+    "typescript": "^5.9.3",
+    "yaml": "^2.9.1"
+  }
+}

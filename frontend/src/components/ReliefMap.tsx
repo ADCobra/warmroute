@@ -1,24 +1,27 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import type { State } from '../../../shared/contract';
+import type { RouteInfo, State } from '../../../shared/contract';
+import { legKey } from '../useRoutes';
 import { coverageColor, shelterCoverage } from '../format';
 
 interface Props {
   state: State;
   highlightShelterId?: string | null;
   onSelectShelter?: (id: string) => void;
+  /** Road routes by leg (Amazon Location Service). Missing legs are drawn as straight lines. */
+  routes?: Map<string, RouteInfo>;
 }
 
 const STATUS_STYLE: Record<string, L.PolylineOptions> = {
-  available: { color: '#7aa2d6', weight: 2, dashArray: '4 6', opacity: 0.8 },
-  claimed: { color: '#ffb454', weight: 3, dashArray: '8 6', opacity: 0.95 },
-  in_transit: { color: '#ff8a3d', weight: 4, opacity: 1 },
-  delivered: { color: '#4cc38a', weight: 2, opacity: 0.45 },
+  available: { color: '#3d6fd6', weight: 2.5, dashArray: '4 6', opacity: 0.85 },
+  claimed: { color: '#f08c2e', weight: 3, dashArray: '8 6', opacity: 0.95 },
+  in_transit: { color: '#e2622b', weight: 4, opacity: 1 },
+  delivered: { color: '#1d8f5a', weight: 2.5, opacity: 0.6 },
 };
 
 /** Leaflet map of shelters, collection points, volunteers and every bundle's route. */
-export function ReliefMap({ state, highlightShelterId, onSelectShelter }: Props) {
+export function ReliefMap({ state, highlightShelterId, onSelectShelter, routes }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const layer = useRef<L.LayerGroup | null>(null);
@@ -27,7 +30,7 @@ export function ReliefMap({ state, highlightShelterId, onSelectShelter }: Props)
   useEffect(() => {
     if (!el.current || map.current) return;
     map.current = L.map(el.current, { zoomControl: true, attributionControl: true }).setView([23.37, 85.36], 12);
-    // OpenStreetMap tiles, darkened with CSS (.leaflet-tile-pane). Swap for Amazon Location Service later.
+    // OpenStreetMap tiles, tinted icy blue with CSS (.leaflet-tile-pane). Road routes come from Amazon Location Service.
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
       attribution: '&copy; OpenStreetMap contributors',
@@ -49,21 +52,24 @@ export function ReliefMap({ state, highlightShelterId, onSelectShelter }: Props)
     const shelters = new Map(state.shelters.map((s) => [s.id, s]));
 
     // Group bundles by route + status so lines don't stack on top of each other.
-    const routes = new Map<string, { from: L.LatLngExpression; to: L.LatLngExpression; status: string; qty: number; ids: string[] }>();
+    const lines = new Map<string, { path: L.LatLngExpression[]; status: string; qty: number; ids: string[]; road?: RouteInfo }>();
     for (const b of state.bundles) {
       if (!b.shelterId) continue;
       const p = points.get(b.pointId);
       const s = shelters.get(b.shelterId);
       if (!p || !s) continue;
       const key = `${p.id}-${s.id}-${b.status}`;
-      const r = routes.get(key) ?? { from: [p.lat, p.lng], to: [s.lat, s.lng], status: b.status, qty: 0, ids: [] };
+      const road = routes?.get(legKey(p.id, s.id));
+      const path: L.LatLngExpression[] = road?.source === 'amazon-location' ? road.path : [[p.lat, p.lng], [s.lat, s.lng]];
+      const r = lines.get(key) ?? { path, status: b.status, qty: 0, ids: [], road };
       r.qty += b.quantity;
       r.ids.push(b.id);
-      routes.set(key, r);
+      lines.set(key, r);
     }
-    for (const r of routes.values()) {
-      L.polyline([r.from, r.to], STATUS_STYLE[r.status])
-        .bindTooltip(`${r.ids.join(', ')} · ${r.qty} items · ${r.status.replace('_', ' ')}`, { sticky: true })
+    for (const r of lines.values()) {
+      const eta = r.road ? ` · ${r.road.distanceKm} km, ~${r.road.durationMin} min${r.road.source === 'amazon-location' ? ' by road' : ''}` : '';
+      L.polyline(r.path, STATUS_STYLE[r.status])
+        .bindTooltip(`${r.ids.join(', ')} · ${r.qty} items · ${r.status.replace('_', ' ')}${eta}`, { sticky: true })
         .addTo(g);
     }
 
@@ -118,10 +124,10 @@ export function ReliefMap({ state, highlightShelterId, onSelectShelter }: Props)
         ...state.shelters.map((s) => [s.lat, s.lng] as L.LatLngTuple),
         ...state.points.map((p) => [p.lat, p.lng] as L.LatLngTuple),
       ];
-      m.fitBounds(L.latLngBounds(all), { padding: [40, 40] });
+      m.fitBounds(L.latLngBounds(all), { padding: [40, 40], animate: false });
       fitted.current = true;
     }
-  }, [state, highlightShelterId, onSelectShelter]);
+  }, [state, highlightShelterId, onSelectShelter, routes]);
 
   return <div ref={el} className="map" />;
 }

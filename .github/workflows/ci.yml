@@ -13,12 +13,31 @@ jobs:
       - name: Backend tests and Lambda bundle
         working-directory: backend
         run: npm ci && npm test && npm run bundle
-      - name: 100 simultaneous claims against the local API
+      - name: Templates and deploy plan
+        run: |
+          pip install --quiet cfn-lint
+          cfn-lint -r ap-south-1 ap-south-2 -t infra/template.yaml
+          cfn-lint -r ap-south-1 -t infra/edge.yaml infra/web.yaml
+          for e in demo staging prod; do DRY_RUN=1 bash infra/deploy.sh $e; done
+      - name: The write path through the real AWS SDK, on a DynamoDB emulator
+        working-directory: backend
+        run: |
+          docker run -d -p 5055:8000 amazon/dynamodb-local
+          until curl -s -o /dev/null http://127.0.0.1:5055; do sleep 0.5; done
+          DYNAMO_ENDPOINT=http://127.0.0.1:5055 npm run dynamo-check
+      - name: 100 simultaneous claims and a short load test against the local API
         working-directory: backend
         run: |
           node dist/backend/scripts/local.js &
           sleep 2
           node scripts/race-test.mjs http://127.0.0.1:8787
+          node scripts/load-test.mjs http://127.0.0.1:8787 --rate 100 --seconds 10
       - name: Frontend type check and build
         working-directory: frontend
-        run: npm ci && npm run build
+        run: npm ci && npm run build && npm run hindi
+      - name: Accessibility check of every page, in both languages
+        working-directory: frontend
+        run: npm run a11y
+      - name: SDK matches the OpenAPI file and works against the local API
+        working-directory: sdk
+        run: npm ci && npm run check && npm test

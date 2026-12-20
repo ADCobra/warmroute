@@ -8,14 +8,40 @@
     "local": "npm run build && node dist/backend/scripts/local.js",
     "seed": "node scripts/seed.mjs",
     "race-test": "node scripts/race-test.mjs",
-    "bundle": "esbuild src/handler.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist-lambda/handler.js --external:@aws-sdk/client-dynamodb --external:@aws-sdk/lib-dynamodb --log-level=warning"
+    "bundle": "esbuild src/handler.ts src/projector.ts src/optimiser.ts src/ws.ts src/webhooks.ts --bundle --minify --keep-names --platform=node --target=node22 --format=cjs --outdir=dist-lambda --external:@aws-sdk/client-dynamodb --external:@aws-sdk/lib-dynamodb --external:@aws-sdk/util-dynamodb --external:@aws-sdk/client-apigatewaymanagementapi --log-level=warning",
+    "chaos-test": "npm run build && node --test --test-name-pattern=chaos dist/backend/test/platform.test.js",
+    "load-test": "k6 run scripts/load.k6.js",
+    "dynamo-check": "npm run build && node dist/backend/scripts/dynamo-check.js",
+    "measure": "npm run build && node dist/backend/scripts/measure.js",
+    "cost": "npm run build && node dist/backend/scripts/cost.js"
   },
   "devDependencies": {
+    "@aws-sdk/client-apigatewaymanagementapi": "^3.1194.0",
+    "@aws-sdk/client-dynamodb": "^3.1194.0",
+    "@aws-sdk/lib-dynamodb": "^3.1194.0",
+    "@aws-sdk/util-dynamodb": "^3.996.11",
     "@types/node": "22.15.30",
     "esbuild": "^0.28.2",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "yaml": "^2.9.1"
   },
   "dependencies": {
-    "@anthropic-ai/bedrock-sdk": "^1.4.0"
+    "@anthropic-ai/bedrock-sdk": "^1.4.0",
+    "@aws-lambda-powertools/logger": "^2.37.0",
+    "@aws-lambda-powertools/metrics": "^2.37.0",
+    "@aws-lambda-powertools/tracer": "^2.37.0",
+    "@aws-sdk/client-appconfigdata": "^3.1194.0",
+    "@aws-sdk/client-cloudwatch-logs": "^3.1194.0",
+    "@aws-sdk/client-firehose": "^3.1194.0",
+    "@aws-sdk/client-geo-routes": "^3.1193.0",
+    "@aws-sdk/client-kms": "^3.1194.0",
+    "@aws-sdk/client-s3": "^3.1193.0",
+    "@aws-sdk/client-sns": "^3.1193.0",
+    "@aws-sdk/client-sqs": "^3.1194.0",
+    "@aws-sdk/client-ssm": "^3.1194.0",
+    "@aws-sdk/client-sts": "^3.1194.0",
+    "@aws-sdk/s3-request-presigner": "^3.1193.0",
+    "aws-jwt-verify": "^5.2.1",
+    "aws-xray-sdk-core": "^3.12.0"
   }
 }

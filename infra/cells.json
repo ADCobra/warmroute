@@ -1,0 +1,4 @@
+[
+  { "id": "jh-1", "region": "ap-south-1", "standbyRegion": "ap-south-2", "tenants": ["ranchi"] },
+  { "id": "jh-2", "region": "ap-south-1", "standbyRegion": "ap-south-2", "tenants": ["dhanbad"] }
+]

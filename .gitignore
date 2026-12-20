@@ -9,4 +9,6 @@ samconfig.local.toml
 Thumbs.db
 dist-lambda/
 infra/warmroute-cloudshell.zip
+video/work/
+video/clips/*.mp4
 .claude/

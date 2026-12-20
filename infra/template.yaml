@@ -1,62 +1,673 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: WarmRoute Ranchi winter relief demo
+Description: One WarmRoute cell (API, per-item store, optimiser, live updates, data lake), as a primary or a standby region
 Parameters:
   BedrockModelId:
     Type: String
-    Default: anthropic.claude-opus-5-5
-    Description: Claude model on Amazon Bedrock (bedrock-mantle) used to read shelter check-ins
+    Default: global.anthropic.claude-opus-5-5
+    Description: Claude model on Amazon Bedrock (global inference profile) used to read shelter check-ins
+  AlertEmail:
+    Type: String
+    Default: ''
+    Description: Optional email address subscribed to low-stock alerts (confirm the email AWS sends you)
+  AuthMode:
+    Type: String
+    Default: demo
+    AllowedValues: [demo, cognito]
+    Description: demo keeps the API open (role and tenant from headers); cognito requires a Cognito JWT on every write and read
+  Chaos:
+    Type: String
+    Default: ''
+    Description: 'Fault injection on the claim path for game days, e.g. conflict=0.1,error=0.05,lostAck=0.05 (leave empty in production)'
+  BedrockSmallModelId:
+    Type: String
+    Default: global.anthropic.claude-haiku-5-5
+    Description: Smaller, cheaper Claude model tried first for ordinary check-ins the keyword rules cannot read
+  AssistantDailyLimit:
+    Type: Number
+    Default: 300
+    MinValue: 0
+    Description: Chat questions a day per city that may use Claude; after that the built-in rules answer (0 = rules only)
+  IntegrationSecretParam:
+    Type: String
+    Default: ''
+    Description: Name of the SSM SecureString holding the webhook signing secret, e.g. /warmroute/prod/webhook (empty = demo, unsigned)
+  Stage:
+    Type: String
+    Default: demo
+    AllowedValues: [demo, staging, prod]
+  # --- Cells and regions (docs/adr/0010, 0011) ---
+  CellId:
+    Type: String
+    Default: jh-1
+  CellTenants:
+    Type: CommaDelimitedList
+    Default: ranchi,dhanbad
+    Description: The cities this cell serves. Requests for any other city are refused with 421.
+  Role:
+    Type: String
+    Default: primary
+    AllowedValues: [primary, standby]
+  StandbyRegion:
+    Type: String
+    Default: ''
+    Description: 'Primary only: replicate the table to this region (e.g. ap-south-2). Doubles the write cost.'
+  ReplicaTableName:
+    Type: String
+    Default: ''
+    Description: 'Standby only: name of the replicated table'
+  ReplicaStreamArn:
+    Type: String
+    Default: ''
+    Description: "Standby only: the replicated table's stream in this region"
+  PrimaryFieldKeyArn:
+    Type: String
+    Default: none
+    Description: "Standby only: the primary region's field encryption key"
+  Active:
+    Type: String
+    Default: 'yes'
+    AllowedValues: ['yes', 'no']
+    Description: Run the optimiser, live updates and schedules here. A standby stays 'no' until failover (docs/runbooks/region-failover.md).
+  ApiDomainName:
+    Type: String
+    Default: ''
+    Description: Optional API domain shared by both regions (Route 53 failover). Needs HostedZoneId and CertificateArn.
+  HostedZoneId:
+    Type: String
+    Default: ''
+  CertificateArn:
+    Type: String
+    Default: ''
+    Description: ACM certificate for ApiDomainName in this stack's region
+  # --- Cost and capacity ---
+  TableMode:
+    Type: String
+    Default: on-demand
+    AllowedValues: [on-demand, provisioned]
+    Description: on-demand now; switch to provisioned (auto-scaled) once traffic is steady
+  MinCapacity: {Type: Number, Default: 5}
+  MaxCapacity: {Type: Number, Default: 200}
+  ApiReservedConcurrency:
+    Type: Number
+    Default: 0
+    Description: Concurrency kept for this cell's API, and its ceiling (0 = none). New AWS accounts may be too small to reserve any.
+  IngestMaxConcurrency:
+    Type: Number
+    Default: 5
+    MinValue: 2
+    Description: How many check-in batches are processed at once, however long the queue gets
+Rules:
+  NoChaosInProduction:
+    RuleCondition: !Equals [!Ref Stage, prod]
+    Assertions:
+      - Assert: !Equals [!Ref Chaos, '']
+        AssertDescription: Fault injection is for game days in staging, not production
+      - Assert: !Equals [!Ref AuthMode, cognito]
+        AssertDescription: Production needs sign-in (AuthMode=cognito)
+      - Assert: !Not [!Equals [!Ref IntegrationSecretParam, '']]
+        AssertDescription: Production needs signed webhooks (IntegrationSecretParam)
+  StandbyNeedsTheReplica:
+    RuleCondition: !Equals [!Ref Role, standby]
+    Assertions:
+      - Assert: !And [!Not [!Equals [!Ref ReplicaTableName, '']], !Not [!Equals [!Ref ReplicaStreamArn, '']], !Not [!Equals [!Ref PrimaryFieldKeyArn, none]]]
+        AssertDescription: A standby needs ReplicaTableName, ReplicaStreamArn and PrimaryFieldKeyArn
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
+  RequireAuth: !Equals [!Ref AuthMode, cognito]
+  IsPrimary: !Equals [!Ref Role, primary]
+  IsStandby: !Equals [!Ref Role, standby]
+  IsActive: !Equals [!Ref Active, 'yes']
+  HasStandby: !And [!Condition IsPrimary, !Not [!Equals [!Ref StandbyRegion, '']]]
+  Provisioned: !Equals [!Ref TableMode, provisioned]
+  HasSecret: !Not [!Equals [!Ref IntegrationSecretParam, '']]
+  HasReserved: !Not [!Equals [!Ref ApiReservedConcurrency, 0]]
+  # The firewall guards sign-in, so it is only paid for when people sign in.
+  HasWaf: !And [!Condition RequireAuth, !Condition IsPrimary]
+  HasDomain: !And [!Not [!Equals [!Ref ApiDomainName, '']], !Not [!Equals [!Ref HostedZoneId, '']], !Not [!Equals [!Ref CertificateArn, '']]]
+Globals:
+  Function:
+    # AWS X-Ray samples one request a second plus 5% of the rest (a fixed rule for Lambda).
+    Tracing: Active
+    # Graviton: about 20% cheaper per GB-second than x86.
+    Architectures: [arm64]
+    Runtime: nodejs22.x
+    Environment:
+      Variables:
+        TABLE_NAME: !If [IsPrimary, !Ref ReliefTable, !Ref ReplicaTableName]
+        CELL_ID: !Ref CellId
+        CELL_TENANTS: !Join [',', !Ref CellTenants]
+        NODE_OPTIONS: --enable-source-maps
 Resources:
-  Relief:
+  # Ops alarms (errors, 5xx, slow requests, dead letters) land here, separate from shelter low-stock alerts.
+  OpsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: WarmRoute ops
+      KmsMasterKeyId: alias/aws/sns
+  OpsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref OpsTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+  # Dead-letter queue: scheduled jobs that still fail after retries, and low-stock alerts SNS refused.
+  FailedEvents:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+  FailedEventsPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref FailedEvents]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EventBridgeDeadLetters
+            Effect: Allow
+            Principal: {Service: events.amazonaws.com}
+            Action: sqs:SendMessage
+            Resource: !GetAtt FailedEvents.Arn
+            Condition:
+              StringEquals: {'aws:SourceAccount': !Ref AWS::AccountId}
+          - Sid: TlsOnly
+            Effect: Deny
+            Principal: '*'
+            Action: 'sqs:*'
+            Resource: !GetAtt FailedEvents.Arn
+            Condition:
+              Bool: {'aws:SecureTransport': 'false'}
+  # Low-stock alerts: the engine publishes here when a shelter drops below half of tonight's need.
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: WarmRoute
+      KmsMasterKeyId: alias/aws/sns
+  AlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+  # Delivery photos. Private; reached only through presigned URLs that expire in minutes.
+  PhotoBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireDemoPhotos
+            Status: Enabled
+            ExpirationInDays: 7
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: ['*']
+            AllowedMethods: [PUT, GET]
+            AllowedHeaders: ['*']
+            MaxAge: 3000
+  # One item per bundle, shelter, journal entry and receipt (docs/adr/0008). The keys start with the city:
+  #   TENANT#ranchi#live / BUNDLE#B1     and     TENANT#ranchi#live#J#<chapter>#<shard> / <time>#<id>
+  # A global table, so a second region can be added later without moving any data.
+  ReliefTable:
+    Type: AWS::DynamoDB::GlobalTable
+    Condition: IsPrimary
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: !If [Provisioned, PROVISIONED, PAY_PER_REQUEST]
+      AttributeDefinitions:
+        - {AttributeName: pk, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: pk, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      # Old sandboxes go after 3 days, receipts after a few, journal entries after 90 (they stay in the lake).
+      TimeToLiveSpecification: {AttributeName: ttl, Enabled: true}
+      StreamSpecification: {StreamViewType: NEW_AND_OLD_IMAGES}
+      WriteProvisionedThroughputSettings: !If
+        - Provisioned
+        - WriteCapacityAutoScalingSettings:
+            MinCapacity: !Ref MinCapacity
+            MaxCapacity: !Ref MaxCapacity
+            TargetTrackingScalingPolicyConfiguration: {TargetValue: 70}
+        - !Ref AWS::NoValue
+      Replicas:
+        - Region: !Ref AWS::Region
+          PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+          Tags: [{Key: Project, Value: warmroute}, {Key: Cell, Value: !Ref CellId}]
+          ReadProvisionedThroughputSettings: !If
+            - Provisioned
+            - ReadCapacityAutoScalingSettings:
+                MinCapacity: !Ref MinCapacity
+                MaxCapacity: !Ref MaxCapacity
+                TargetTrackingScalingPolicyConfiguration: {TargetValue: 70}
+            - !Ref AWS::NoValue
+        - !If
+          - HasStandby
+          - Region: !Ref StandbyRegion
+            PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+            Tags: [{Key: Project, Value: warmroute}, {Key: Cell, Value: !Ref CellId}]
+            ReadProvisionedThroughputSettings: !If
+              - Provisioned
+              - ReadCapacityAutoScalingSettings:
+                  MinCapacity: !Ref MinCapacity
+                  MaxCapacity: !Ref MaxCapacity
+                  TargetTrackingScalingPolicyConfiguration: {TargetValue: 70}
+              - !Ref AWS::NoValue
+          - !Ref AWS::NoValue
+  # The only identity that can touch the table. A function takes a session tagged with one city, and the
+  # session can reach only keys that begin with that city (docs/adr/0014).
+  TenantRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'}
+            Action: [sts:AssumeRole, sts:TagSession]
+            Condition:
+              # Only this stack's functions, and only for this cell's cities.
+              ArnLike: {'aws:PrincipalArn': !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AWS::StackName}-*'}
+              StringEquals: {'aws:RequestTag/tenant': !Ref CellTenants}
+      Policies:
+        - PolicyName: OwnTenantOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:BatchWriteItem]
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Name}'
+                  - Name: !If [IsPrimary, !Ref ReliefTable, !Ref ReplicaTableName]
+                Condition:
+                  ForAllValues:StringLike: {'dynamodb:LeadingKeys': ['TENANT#${aws:PrincipalTag/tenant}#*']}
+                  'Null': {'dynamodb:LeadingKeys': 'false', 'aws:PrincipalTag/tenant': 'false'}
+              # A city's session can seal and open only values bound to that city.
+              - Effect: Allow
+                Action: [kms:Encrypt, kms:Decrypt]
+                Resource: !If [IsPrimary, !GetAtt FieldKey.Arn, !GetAtt FieldKeyReplica.Arn]
+                Condition:
+                  StringEquals: {'kms:EncryptionContext:tenant': '${aws:PrincipalTag/tenant}'}
+  # Phones connected over WebSocket, by demo. Connections expire after 2 hours.
+  Connections:
     Type: AWS::DynamoDB::Table
     Properties:
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
-        - AttributeName: pk
-          AttributeType: S
+        - {AttributeName: pk, AttributeType: S}
+        - {AttributeName: id, AttributeType: S}
       KeySchema:
-        - AttributeName: pk
-          KeyType: HASH
-      # Private demo sandboxes and their request receipts clean themselves up after 3 days.
-      TimeToLiveSpecification:
-        AttributeName: ttl
-        Enabled: true
+        - {AttributeName: pk, KeyType: HASH}
+        - {AttributeName: id, KeyType: RANGE}
+      GlobalSecondaryIndexes:
+        - IndexName: byId
+          KeySchema: [{AttributeName: id, KeyType: HASH}]
+          Projection: {ProjectionType: KEYS_ONLY}
+      TimeToLiveSpecification: {AttributeName: ttl, Enabled: true}
+      SSESpecification: {SSEEnabled: true}
+
+  # --- Data lake: every journal entry as Parquet in S3 (Firehose converts it), queried with Athena. ---
+  LakeBucket:
+    Type: AWS::S3::Bucket
+    Condition: IsPrimary
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      LifecycleConfiguration:
+        Rules:
+          - {Id: FailedRows, Status: Enabled, Prefix: errors/, ExpirationInDays: 30}
+          - {Id: AthenaResults, Status: Enabled, Prefix: athena-results/, ExpirationInDays: 7}
+          - Id: ColdEvents
+            Status: Enabled
+            Prefix: events/
+            Transitions: [{StorageClass: STANDARD_IA, TransitionInDays: 30}]
+  LakeBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: IsPrimary
+    Properties:
+      Bucket: !Ref LakeBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: TlsOnly
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt LakeBucket.Arn, !Sub '${LakeBucket.Arn}/*']
+            Condition: {Bool: {'aws:SecureTransport': 'false'}}
+  LakeDatabase:
+    Type: AWS::Glue::Database
+    Condition: IsPrimary
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Sub '${AWS::StackName}_lake'
+        Description: WarmRoute event journal (one row per committed write)
+  EventsTable:
+    Type: AWS::Glue::Table
+    Condition: IsPrimary
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref LakeDatabase
+      TableInput:
+        Name: warmroute_events
+        TableType: EXTERNAL_TABLE
+        # Partition projection: Athena works out tenant/day partitions itself, no crawler needed.
+        Parameters:
+          classification: parquet
+          projection.enabled: 'true'
+          projection.tenant.type: enum
+          projection.tenant.values: !Join [',', !Ref CellTenants]
+          projection.dt.type: date
+          projection.dt.format: yyyy-MM-dd
+          projection.dt.range: 2026-01-01,NOW
+          storage.location.template: !Sub 's3://${LakeBucket}/events/tenant=${!tenant}/dt=${!dt}/'
+        PartitionKeys:
+          - {Name: tenant, Type: string}
+          - {Name: dt, Type: string}
+        StorageDescriptor:
+          Location: !Sub 's3://${LakeBucket}/events/'
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe
+          Columns:
+            - {Name: demo, Type: string}
+            - {Name: id, Type: string}
+            - {Name: at, Type: string}
+            - {Name: action, Type: string}
+            - {Name: summary, Type: string}
+            - {Name: actor, Type: string}
+            - {Name: request_id, Type: string}
+            - {Name: data, Type: string}
+  LakeRole:
+    Type: AWS::IAM::Role
+    Condition: IsPrimary
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: firehose.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition: {StringEquals: {'aws:SourceAccount': !Ref AWS::AccountId}}
+      Policies:
+        - PolicyName: WriteTheLake
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:PutObject, s3:AbortMultipartUpload, s3:ListBucket, s3:ListBucketMultipartUploads, s3:GetBucketLocation, s3:GetObject]
+                Resource: [!GetAtt LakeBucket.Arn, !Sub '${LakeBucket.Arn}/*']
+              - Effect: Allow
+                Action: [glue:GetTable, glue:GetTableVersion, glue:GetTableVersions]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog'
+                  - !Sub 'arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${LakeDatabase}'
+                  - !Sub 'arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${LakeDatabase}/warmroute_events'
+  LakeStream:
+    Type: AWS::KinesisFirehose::DeliveryStream
+    Condition: IsPrimary
+    Properties:
+      DeliveryStreamType: DirectPut
+      DeliveryStreamEncryptionConfigurationInput: {KeyType: AWS_OWNED_CMK}
+      ExtendedS3DestinationConfiguration:
+        BucketARN: !GetAtt LakeBucket.Arn
+        RoleARN: !GetAtt LakeRole.Arn
+        Prefix: 'events/tenant=!{partitionKeyFromQuery:tenant}/dt=!{partitionKeyFromQuery:dt}/'
+        ErrorOutputPrefix: 'errors/!{firehose:error-output-type}/'
+        # One file per city every 15 minutes at most: fewer, larger files are cheaper to query.
+        BufferingHints: {IntervalInSeconds: 900, SizeInMBs: 128}
+        CompressionFormat: UNCOMPRESSED # Parquet compresses its own columns (Snappy)
+        DynamicPartitioningConfiguration: {Enabled: true, RetryOptions: {DurationInSeconds: 300}}
+        ProcessingConfiguration:
+          Enabled: true
+          Processors:
+            - Type: MetadataExtraction
+              Parameters:
+                - {ParameterName: MetadataExtractionQuery, ParameterValue: '{tenant:.tenant,dt:.dt}'}
+                - {ParameterName: JsonParsingEngine, ParameterValue: JQ-1.6}
+        DataFormatConversionConfiguration:
+          Enabled: true
+          InputFormatConfiguration: {Deserializer: {OpenXJsonSerDe: {}}}
+          OutputFormatConfiguration: {Serializer: {ParquetSerDe: {Compression: SNAPPY}}}
+          SchemaConfiguration:
+            RoleARN: !GetAtt LakeRole.Arn
+            DatabaseName: !Ref LakeDatabase
+            TableName: !Ref EventsTable
+            Region: !Ref AWS::Region
+            VersionId: LATEST
+  AthenaWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Condition: IsPrimary
+    Properties:
+      Name: !Sub '${AWS::StackName}-warmroute'
+      State: ENABLED
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        BytesScannedCutoffPerQuery: 1073741824
+        ResultConfiguration:
+          OutputLocation: !Sub 's3://${LakeBucket}/athena-results/'
+          EncryptionConfiguration: {EncryptionOption: SSE_S3}
+  DeliveriesQuery:
+    Type: AWS::Athena::NamedQuery
+    Condition: IsPrimary
+    Properties:
+      Name: Deliveries per night
+      Database: !Ref LakeDatabase
+      WorkGroup: !Ref AthenaWorkGroup
+      QueryString: >-
+        SELECT tenant, dt AS night, count(*) AS deliveries
+        FROM warmroute_events WHERE action = 'deliver'
+        GROUP BY 1, 2 ORDER BY night DESC
+  ClaimsQuery:
+    Type: AWS::Athena::NamedQuery
+    Condition: IsPrimary
+    Properties:
+      Name: Claims and cancellations by volunteer
+      Database: !Ref LakeDatabase
+      WorkGroup: !Ref AthenaWorkGroup
+      QueryString: >-
+        SELECT json_extract_scalar(data, '$.volunteerId') AS volunteer,
+        count_if(action = 'claim') AS claims, count_if(action = 'release') AS cancels, count_if(action = 'deliver') AS deliveries
+        FROM warmroute_events WHERE action IN ('claim', 'release', 'deliver')
+        GROUP BY 1 ORDER BY deliveries DESC
+  ColdNightsQuery:
+    Type: AWS::Athena::NamedQuery
+    Condition: IsPrimary
+    Properties:
+      Name: Coldest nights and activity
+      Database: !Ref LakeDatabase
+      WorkGroup: !Ref AthenaWorkGroup
+      QueryString: >-
+        SELECT dt, min(CAST(json_extract_scalar(data, '$.forecast.minTempC') AS double)) AS min_temp_c, count(*) AS events
+        FROM warmroute_events GROUP BY dt ORDER BY dt DESC
+
+  # --- Identity: Cognito user pool. Groups are the roles; custom:tenant is the NGO network. ---
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub '${AWS::StackName}-users'
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      MfaConfiguration: OPTIONAL
+      EnabledMfas: [SOFTWARE_TOKEN_MFA]
+      Policies:
+        PasswordPolicy: {MinimumLength: 12, RequireLowercase: true, RequireNumbers: true, RequireSymbols: false, RequireUppercase: true}
+      AdminCreateUserConfig: {AllowAdminCreateUserOnly: true}
+      UserPoolAddOns: {AdvancedSecurityMode: AUDIT}
+      Schema:
+        - {Name: tenant, AttributeDataType: String, Mutable: false, StringAttributeConstraints: {MinLength: '2', MaxLength: '32'}}
+        - {Name: volunteerId, AttributeDataType: String, Mutable: true, StringAttributeConstraints: {MinLength: '1', MaxLength: '40'}}
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: warmroute-web
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      AccessTokenValidity: 60
+      IdTokenValidity: 60
+      TokenValidityUnits: {AccessToken: minutes, IdToken: minutes}
+      # The tenant is set by an admin and can never be changed by the user.
+      ReadAttributes: [email, 'custom:tenant', 'custom:volunteerId']
+      WriteAttributes: [email]
+  CoordinatorGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: {UserPoolId: !Ref UserPool, GroupName: coordinator, Precedence: 1, Description: 'Plans the night, records donations, confirms check-ins'}
+  VolunteerGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: {UserPoolId: !Ref UserPool, GroupName: volunteer, Precedence: 2, Description: 'Claims, picks up and delivers bundles as themselves'}
+  ShelterGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: {UserPoolId: !Ref UserPool, GroupName: shelter, Precedence: 3, Description: "Checks in tonight's headcount"}
+  ViewerGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: {UserPoolId: !Ref UserPool, GroupName: viewer, Precedence: 4, Description: 'Read-only (district relief cell)'}
+  # WAF in front of sign-in: AWS managed rules plus a rate limit. (HTTP APIs cannot take a web ACL;
+  # the API has its own throttling, and Amplify hosting can take a CloudFront-scope ACL.)
+  WebAcl:
+    Type: AWS::WAFv2::WebACL
+    Condition: HasWaf
+    Properties:
+      Scope: REGIONAL
+      DefaultAction: {Allow: {}}
+      VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: warmroute-waf}
+      Rules:
+        - Name: AWSCommon
+          Priority: 0
+          OverrideAction: {None: {}}
+          Statement: {ManagedRuleGroupStatement: {VendorName: AWS, Name: AWSManagedRulesCommonRuleSet}}
+          VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: common}
+        - Name: KnownBadInputs
+          Priority: 1
+          OverrideAction: {None: {}}
+          Statement: {ManagedRuleGroupStatement: {VendorName: AWS, Name: AWSManagedRulesKnownBadInputsRuleSet}}
+          VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: bad-inputs}
+        - Name: RateLimit
+          Priority: 2
+          Action: {Block: {}}
+          Statement: {RateBasedStatement: {Limit: 300, AggregateKeyType: IP}}
+          VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: rate-limit}
+  WebAclAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    Condition: HasWaf
+    Properties:
+      ResourceArn: !GetAtt UserPool.Arn
+      WebACLArn: !GetAtt WebAcl.Arn
   Api:
     Type: AWS::Serverless::HttpApi
     Properties:
       StageName: '$default'
       CorsConfiguration:
+        MaxAge: 86400 # browsers ask permission once a day, not before every request
         AllowOrigins: ['*']
         AllowMethods: [GET, POST, OPTIONS]
-        AllowHeaders: [content-type, x-warmroute-sandbox]
+        AllowHeaders: [content-type, x-warmroute-sandbox, idempotency-key, x-warmroute-tenant, x-warmroute-role, x-warmroute-user, authorization, x-signature]
         ExposeHeaders: [x-wr-request-id, x-wr-store, x-wr-attempts, x-wr-conflicts, x-wr-outcome, x-wr-ms]
       DefaultRouteSettings:
         ThrottlingBurstLimit: 150
         ThrottlingRateLimit: 100
+      Auth:
+        Authorizers:
+          Cognito:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub 'https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}'
+              audience: [!Ref UserPoolClient]
+        DefaultAuthorizer: !If [RequireAuth, Cognito, !Ref AWS::NoValue]
   WarmRoute:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: ../backend/dist-lambda/
       Handler: handler.handler
-      Runtime: nodejs22.x
       Timeout: 20
       MemorySize: 256
+      # Canary deploys: 10% of traffic for 5 minutes, then all of it. If an alarm fires during the
+      # canary, CodeDeploy shifts traffic back to the previous version automatically.
+      AutoPublishAlias: live
+      DeploymentPreference:
+        Type: Canary10Percent5Minutes
+        Alarms: [!Ref CanaryErrorsAlarm, !Ref Api5xxAlarm]
+      ReservedConcurrentExecutions: !If [HasReserved, !Ref ApiReservedConcurrency, !Ref AWS::NoValue]
       Environment:
         Variables:
-          TABLE_NAME: !Ref Relief
+          TENANT_ROLE_ARN: !GetAtt TenantRole.Arn
+          AUTH_REQUIRED: !If [RequireAuth, '1', '']
+          CHAOS: !Ref Chaos
+          INTEGRATION_SECRET_PARAM: !Ref IntegrationSecretParam
+          INGEST_QUEUE_URL: !Ref CheckinQueue
+          BEDROCK_SMALL_MODEL_ID: !Ref BedrockSmallModelId
+          # Claude on Bedrock is called in Mumbai from either region; the keyword rules cover an outage.
+          BEDROCK_REGION: ap-south-1
           BEDROCK_MODEL_ID: !Ref BedrockModelId
+          ALERT_TOPIC_ARN: !Ref AlertTopic
+          PHOTO_BUCKET: !Ref PhotoBucket
+          USE_LOCATION_ROUTES: '1'
+          DEAD_LETTER_QUEUE_URL: !Ref FailedEvents
+          APPCONFIG_APP: !Ref FlagsApp
+          APPCONFIG_ENV: !GetAtt FlagsEnvironment.EnvironmentId
+          APPCONFIG_PROFILE: !GetAtt FlagsProfile.ConfigurationProfileId
+      # Asynchronous (EventBridge) invocations: 2 retries, then the event goes to the dead-letter queue.
+      EventInvokeConfig:
+        MaximumRetryAttempts: 2
+        MaximumEventAgeInSeconds: 3600
+        DestinationConfig:
+          OnFailure:
+            Type: SQS
+            Destination: !GetAtt FailedEvents.Arn
       Policies:
         - Statement:
             - Effect: Allow
-              Action: [dynamodb:GetItem, dynamodb:PutItem]
-              Resource: !GetAtt Relief.Arn
+              Action: [sts:AssumeRole, sts:TagSession]
+              Resource: !GetAtt TenantRole.Arn
             - Effect: Allow
-              Action: [bedrock-mantle:CreateInference]
-              Resource: '*'
+              Action: [bedrock:InvokeModel]
+              Resource: [!Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.anthropic.claude-*', !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-*', !Sub 'arn:${AWS::Partition}:bedrock:::foundation-model/anthropic.claude-*']
+            - Effect: Allow
+              Action: [sqs:SendMessage]
+              Resource: !GetAtt CheckinQueue.Arn
+            - !If
+              - HasSecret
+              - Effect: Allow
+                Action: [ssm:GetParameter]
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${IntegrationSecretParam}'
+              - !Ref AWS::NoValue
+            - Effect: Allow
+              Action: [s3:PutObject, s3:GetObject]
+              Resource: !Sub '${PhotoBucket.Arn}/photos/*'
+            - Effect: Allow
+              Action: [geo-routes:CalculateRoutes, geo-routes:CalculateRouteMatrix]
+              Resource: !Sub 'arn:${AWS::Partition}:geo-routes:${AWS::Region}::provider/default'
+            - Effect: Allow
+              Action: [sqs:SendMessage]
+              Resource: !GetAtt FailedEvents.Arn
+            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/${FlagsEnvironment.EnvironmentId}/configuration/${FlagsProfile.ConfigurationProfileId}'}
       Events:
         State:
           Type: HttpApi
           Properties: {ApiId: !Ref Api, Method: GET, Path: /state}
+        Lite:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: GET, Path: /lite}
         Claim:
           Type: HttpApi
           Properties: {ApiId: !Ref Api, Method: POST, Path: '/bundles/{id}/claim'}
@@ -78,22 +689,885 @@ Resources:
         Forecast:
           Type: HttpApi
           Properties: {ApiId: !Ref Api, Method: POST, Path: /demo/forecast}
+        ForecastCheck:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: /demo/forecast-check}
         Checkin:
           Type: HttpApi
           Properties: {ApiId: !Ref Api, Method: POST, Path: '/shelters/{id}/checkin'}
         Headcount:
           Type: HttpApi
           Properties: {ApiId: !Ref Api, Method: POST, Path: '/shelters/{id}/headcount'}
+        Route:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: /routes}
+        Tours:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: /tours}
+        PhotoUpload:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/bundles/{id}/photo-upload'}
+        Photo:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/bundles/{id}/photo'}
+        PhotoView:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/bundles/{id}/photo-view'}
+        Events:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: GET, Path: /events}
+        Replay:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: /events/replay}
+        Sync:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: /sync}
+        WhatIf:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: /whatif}
+        Insights:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: GET, Path: /insights}
+        InboxResolve:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/inbox/{id}/{decision}'}
+        # Public, unauthenticated: open data and signed webhooks.
+        Tenants:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: GET, Path: /tenants, Auth: {Authorizer: NONE}}
+        Status:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: GET, Path: /open/v1/status, Auth: {Authorizer: NONE}}
+        OpenShelters:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: GET, Path: /open/v1/shelters, Auth: {Authorizer: NONE}}
+        OpenCsv:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: GET, Path: /open/v1/needs.csv, Auth: {Authorizer: NONE}}
+        WhatsApp:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: /integrations/whatsapp, Auth: {Authorizer: NONE}}
+        Ivr:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: /integrations/ivr, Auth: {Authorizer: NONE}}
+        # Seasonal pace (docs/cost-model.md). November to February: free lapsed claims every minute, and
+        # refresh the forecast and re-plan at 4, 7 and 10 PM IST (UTC+5:30). Otherwise: hourly, and once at 4 PM.
         Expiry:
           Type: Schedule
           Properties:
-            Schedule: rate(1 minute)
-            Enabled: true
+            Schedule: cron(* * * 11,12,1,2 ? *)
+            State: !If [IsActive, ENABLED, DISABLED]
+            RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 300}
+            DeadLetterConfig: {Arn: !GetAtt FailedEvents.Arn}
+        ExpiryOffSeason:
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 * * 3-10 ? *)
+            State: !If [IsActive, ENABLED, DISABLED]
+            RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 300}
+            DeadLetterConfig: {Arn: !GetAtt FailedEvents.Arn}
+        EveningForecastOffSeason:
+          Type: Schedule
+          Properties:
+            Schedule: cron(30 10 * 3-10 ? *)
+            Input: '{"job":"forecast-check"}'
+            State: !If [IsActive, ENABLED, DISABLED]
+            RetryPolicy: {MaximumRetryAttempts: 3, MaximumEventAgeInSeconds: 3600}
+            DeadLetterConfig: {Arn: !GetAtt FailedEvents.Arn}
+        EveningForecast:
+          Type: Schedule
+          Properties:
+            Schedule: cron(30 10,13,16 * 11,12,1,2 ? *)
+            Description: WarmRoute evening forecast check and re-plan
+            Input: '{"job":"forecast-check"}'
+            State: !If [IsActive, ENABLED, DISABLED]
+            RetryPolicy: {MaximumRetryAttempts: 3, MaximumEventAgeInSeconds: 3600}
+            DeadLetterConfig: {Arn: !GetAtt FailedEvents.Arn}
+  # --- Check-ins wait here, so a rush of WhatsApp messages never reaches the API's database all at once.
+  # Messages are grouped by city (a fair queue), so one busy city cannot starve the others. ---
+  CheckinQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 180
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+      RedrivePolicy: {deadLetterTargetArn: !GetAtt FailedEvents.Arn, maxReceiveCount: 4}
+  CheckinWorker:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist-lambda/
+      Handler: handler.handler
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          TENANT_ROLE_ARN: !GetAtt TenantRole.Arn
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          BEDROCK_SMALL_MODEL_ID: !Ref BedrockSmallModelId
+          BEDROCK_REGION: ap-south-1
+          FIELD_KEY_ARN: !If [IsPrimary, !GetAtt FieldKey.Arn, !GetAtt FieldKeyReplica.Arn] # seals the original message
+      Policies:
+        - Statement:
+            - {Effect: Allow, Action: [sts:AssumeRole, sts:TagSession], Resource: !GetAtt TenantRole.Arn}
+            - {Effect: Allow, Action: ['bedrock:InvokeModel'], Resource: [!Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.anthropic.claude-*', !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-*', !Sub 'arn:${AWS::Partition}:bedrock:::foundation-model/anthropic.claude-*']}
+      Events:
+        Queue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt CheckinQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            ScalingConfig: {MaximumConcurrency: !Ref IngestMaxConcurrency}
+
+  # --- Optimiser: wakes only for changes that can move bundles (plan = 1), gathers 2 seconds of them and
+  # plans each city once. Claims never wait for it (docs/adr/0009). ---
+  Optimiser:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist-lambda/
+      Handler: optimiser.handler
+      Timeout: 60
+      MemorySize: 512
+      Environment:
+        Variables:
+          TENANT_ROLE_ARN: !GetAtt TenantRole.Arn
+          ALERT_TOPIC_ARN: !Ref AlertTopic
+          DEAD_LETTER_QUEUE_URL: !Ref FailedEvents
+          APPCONFIG_APP: !Ref FlagsApp
+          APPCONFIG_ENV: !GetAtt FlagsEnvironment.EnvironmentId
+          APPCONFIG_PROFILE: !GetAtt FlagsProfile.ConfigurationProfileId
+      Policies:
+        - Statement:
+            - {Effect: Allow, Action: [sts:AssumeRole, sts:TagSession], Resource: !GetAtt TenantRole.Arn}
+            - {Effect: Allow, Action: ['sns:Publish'], Resource: !Ref AlertTopic}
+            - {Effect: Allow, Action: ['sqs:SendMessage'], Resource: !GetAtt FailedEvents.Arn}
+            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/${FlagsEnvironment.EnvironmentId}/configuration/${FlagsProfile.ConfigurationProfileId}'}
+      Events:
+        Changes:
+          Type: DynamoDB
+          Properties:
+            Stream: !If [IsPrimary, !GetAtt ReliefTable.StreamArn, !Ref ReplicaStreamArn]
+            Enabled: !If [IsActive, true, false]
+            StartingPosition: LATEST
+            BatchSize: 100
+            MaximumBatchingWindowInSeconds: 2
+            BisectBatchOnFunctionError: true
+            MaximumRetryAttempts: 5
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"eventName":["INSERT"],"dynamodb":{"NewImage":{"plan":{"N":["1"]}}}}'
+            DestinationConfig:
+              OnFailure: {Destination: !GetAtt FailedEvents.Arn}
+
+  # --- CQRS projector: DynamoDB Stream -> Firehose (data lake) and small WebSocket updates. ---
+  Projector:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist-lambda/
+      Handler: projector.handler
+      Tracing: PassThrough # its metrics and log lines are enough; traces cost more than they tell us
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          FIREHOSE_NAME: !If [IsPrimary, !Ref LakeStream, '']
+          CONNECTIONS_TABLE: !Ref Connections
+          HOOK_QUEUE_URL: !Ref HookQueue
+          WS_ENDPOINT: !Sub 'https://${WsApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/live'
+      Policies:
+        - Statement:
+            - !If
+              - IsPrimary
+              - Effect: Allow
+                Action: [firehose:PutRecordBatch]
+                Resource: !GetAtt LakeStream.Arn
+              - !Ref AWS::NoValue
+            - Effect: Allow
+              Action: [dynamodb:Query, dynamodb:DeleteItem]
+              Resource: !GetAtt Connections.Arn
+            - Effect: Allow
+              Action: [execute-api:ManageConnections]
+              Resource: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${WsApi}/live/POST/@connections/*'
+            - Effect: Allow
+              Action: [sqs:SendMessage]
+              Resource: [!GetAtt FailedEvents.Arn, !GetAtt HookQueue.Arn]
+      Events:
+        Journal:
+          Type: DynamoDB
+          Properties:
+            Stream: !If [IsPrimary, !GetAtt ReliefTable.StreamArn, !Ref ReplicaStreamArn]
+            Enabled: !If [IsActive, true, false]
+            StartingPosition: LATEST
+            BatchSize: 100
+            MaximumBatchingWindowInSeconds: 1
+            # Only items of a city's state or journal (they carry `demo`); receipts, saved look-ups, webhook
+            # addresses and sealed messages never reach the lake or a phone.
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"eventName":["INSERT","MODIFY"],"dynamodb":{"NewImage":{"demo":{"S":[{"exists":true}]}}}}'
+            BisectBatchOnFunctionError: true
+            MaximumRetryAttempts: 5
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            DestinationConfig:
+              OnFailure: {Destination: !GetAtt FailedEvents.Arn}
+
+  # --- Feature flags: AWS AppConfig. A change made here or in the console rolls out over 20 minutes and is
+  # taken back by itself if an alarm fires meanwhile (docs/adr/0018). ---
+  FlagsApp:
+    Type: AWS::AppConfig::Application
+    Properties: {Name: !Sub '${AWS::StackName}-flags'}
+  FlagsMonitorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: appconfig.amazonaws.com}, Action: sts:AssumeRole, Condition: {StringEquals: {'aws:SourceAccount': !Ref AWS::AccountId}}}
+      Policies:
+        - PolicyName: ReadAlarms
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement: [{Effect: Allow, Action: ['cloudwatch:DescribeAlarms'], Resource: '*'}]
+  FlagsEnvironment:
+    Type: AWS::AppConfig::Environment
+    Properties:
+      ApplicationId: !Ref FlagsApp
+      Name: !Ref Stage
+      Monitors:
+        - {AlarmArn: !GetAtt Api5xxAlarm.Arn, AlarmRoleArn: !GetAtt FlagsMonitorRole.Arn}
+        - {AlarmArn: !GetAtt PlanLagAlarm.Arn, AlarmRoleArn: !GetAtt FlagsMonitorRole.Arn}
+  FlagsProfile:
+    Type: AWS::AppConfig::ConfigurationProfile
+    Properties: {ApplicationId: !Ref FlagsApp, Name: flags, LocationUri: hosted, Type: AWS.AppConfig.FeatureFlags}
+  FlagsFirstVersion:
+    Type: AWS::AppConfig::HostedConfigurationVersion
+    Properties:
+      ApplicationId: !Ref FlagsApp
+      ConfigurationProfileId: !GetAtt FlagsProfile.ConfigurationProfileId
+      ContentType: application/json
+      Content: |
+        {"version": "1",
+         "flags": {
+           "ai_night_plan": {"name": "Claude drafts the night plan"},
+           "webhooks": {"name": "Send webhooks to partner NGOs"},
+           "optimiser_v2": {"name": "Optimiser v2 experiment", "attributes": {"share": {"constraints": {"type": "number", "minimum": 0, "maximum": 100}}}}},
+         "values": {
+           "ai_night_plan": {"enabled": true},
+           "webhooks": {"enabled": true},
+           "optimiser_v2": {"enabled": false, "share": 50}}}
+  FlagsRollout:
+    Type: AWS::AppConfig::DeploymentStrategy
+    Properties:
+      Name: !Sub '${AWS::StackName}-gradual'
+      Description: 20% of functions every 4 minutes, then watch the alarms for 10 more
+      GrowthType: LINEAR
+      GrowthFactor: 20
+      DeploymentDurationInMinutes: 20
+      FinalBakeTimeInMinutes: 10
+      ReplicateTo: NONE
+  # The first version goes out at once: nothing is running yet. Later ones use the gradual strategy.
+  FlagsFirstDeployment:
+    Type: AWS::AppConfig::Deployment
+    Properties:
+      ApplicationId: !Ref FlagsApp
+      EnvironmentId: !GetAtt FlagsEnvironment.EnvironmentId
+      ConfigurationProfileId: !GetAtt FlagsProfile.ConfigurationProfileId
+      ConfigurationVersion: !GetAtt FlagsFirstVersion.VersionNumber
+      DeploymentStrategyId: AppConfig.AllAtOnce
+
+  # --- Field encryption: check-in messages and webhook secrets are sealed with this key before they are
+  # stored, so reading the table is not enough to read them (docs/privacy-dpdp.md). ---
+  FieldKey:
+    Type: AWS::KMS::Key
+    Condition: IsPrimary
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: !Sub '${AWS::StackName} private fields'
+      EnableKeyRotation: true
+      MultiRegion: true # so a standby region can open the same values
+      PendingWindowInDays: 7
+      KeyPolicy: &keyPolicy
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'}, Action: 'kms:*', Resource: '*'}
+  FieldKeyReplica:
+    Type: AWS::KMS::ReplicaKey
+    Condition: IsStandby
+    Properties: {PrimaryKeyArn: !Ref PrimaryFieldKeyArn, PendingWindowInDays: 7, KeyPolicy: *keyPolicy}
+
+  # --- The back office: night plans, webhooks, flags, costs and privacy requests. The same code as the API in
+  # a function of its own, so nothing here can slow down or break a claim, and the API needs none of these rights. ---
+  Office:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist-lambda/
+      Handler: handler.handler
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          TENANT_ROLE_ARN: !GetAtt TenantRole.Arn
+          AUTH_REQUIRED: !If [RequireAuth, '1', '']
+          BEDROCK_REGION: ap-south-1
+          USE_LOCATION_ROUTES: '1'
+          FIELD_KEY_ARN: !If [IsPrimary, !GetAtt FieldKey.Arn, !GetAtt FieldKeyReplica.Arn]
+          BEDROCK_SMALL_MODEL_ID: !Ref BedrockSmallModelId
+          ASSISTANT_DAILY_LIMIT: !Ref AssistantDailyLimit
+          DRAFT_QUEUE_URL: !Ref DraftQueue
+          HOOK_QUEUE_URL: !Ref HookQueue
+          API_LOG_GROUP: !Ref Logs
+          APPCONFIG_APP: !Ref FlagsApp
+          APPCONFIG_ENV: !GetAtt FlagsEnvironment.EnvironmentId
+          APPCONFIG_PROFILE: !GetAtt FlagsProfile.ConfigurationProfileId
+      EventInvokeConfig:
+        MaximumRetryAttempts: 2
+        DestinationConfig: {OnFailure: {Type: SQS, Destination: !GetAtt FailedEvents.Arn}}
+      Policies:
+        - Statement:
+            - {Effect: Allow, Action: [sts:AssumeRole, sts:TagSession], Resource: !GetAtt TenantRole.Arn}
+            - {Effect: Allow, Action: ['sqs:SendMessage'], Resource: [!GetAtt DraftQueue.Arn, !GetAtt HookQueue.Arn, !GetAtt FailedEvents.Arn]}
+            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/${FlagsEnvironment.EnvironmentId}/configuration/${FlagsProfile.ConfigurationProfileId}'}
+            # The chat helper.
+            - {Effect: Allow, Action: ['bedrock:InvokeModel'], Resource: [!Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.anthropic.claude-*', !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-*', !Sub 'arn:${AWS::Partition}:bedrock:::foundation-model/anthropic.claude-*']}
+            - {Effect: Allow, Action: [geo-routes:CalculateRouteMatrix], Resource: !Sub 'arn:${AWS::Partition}:geo-routes:${AWS::Region}::provider/default'}
+            # The nightly cost job adds up both request logs.
+            - {Effect: Allow, Action: ['logs:StartQuery'], Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-*'}
+            - {Effect: Allow, Action: ['logs:GetQueryResults'], Resource: '*'}
+      Events:
+        BriefingDraft:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/briefing/draft'}
+        BriefingResolve:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/briefing/{id}/{decision}'}
+        Assistant:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/assistant'}
+        AiLog:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: GET, Path: '/ai-log'}
+        InboxReveal:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/inbox/{id}/reveal'}
+        VolunteerForget:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/volunteers/{id}/forget'}
+        Flags:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: GET, Path: '/flags'}
+        FlagsSet:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/flags'}
+        Experiments:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: GET, Path: '/experiments'}
+        Webhooks:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: GET, Path: '/webhooks'}
+        WebhookAdd:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/webhooks'}
+        WebhookTest:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/webhooks/{id}/test'}
+        WebhookDelete:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: POST, Path: '/webhooks/{id}/delete'}
+        Costs:
+          Type: HttpApi
+          Properties: {ApiId: !Ref Api, Method: GET, Path: '/costs'}
+        # 2:15 AM in India: yesterday's costs, one row per city.
+        CostRollup:
+          Type: Schedule
+          Properties:
+            Schedule: cron(45 20 * * ? *)
+            Input: '{"job":"cost-rollup"}'
+            State: !If [IsActive, ENABLED, DISABLED]
+            RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+            DeadLetterConfig: {Arn: !GetAtt FailedEvents.Arn}
+  OfficeLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub '/aws/lambda/${Office}', RetentionInDays: 7}
+
+  # Drafting takes a minute or so, longer than an API call may last.
+  DraftQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 1500
+      MessageRetentionPeriod: 7200 # a plan for tonight is useless tomorrow
+      SqsManagedSseEnabled: true
+      RedrivePolicy: {deadLetterTargetArn: !GetAtt FailedEvents.Arn, maxReceiveCount: 2}
+  NightPlanWorker:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist-lambda/
+      Handler: handler.handler
+      Timeout: 240
+      MemorySize: 256
+      Environment:
+        Variables:
+          TENANT_ROLE_ARN: !GetAtt TenantRole.Arn
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          BEDROCK_REGION: ap-south-1
+          USE_LOCATION_ROUTES: '1'
+          APPCONFIG_APP: !Ref FlagsApp
+          APPCONFIG_ENV: !GetAtt FlagsEnvironment.EnvironmentId
+          APPCONFIG_PROFILE: !GetAtt FlagsProfile.ConfigurationProfileId
+      Policies:
+        - Statement:
+            - {Effect: Allow, Action: [sts:AssumeRole, sts:TagSession], Resource: !GetAtt TenantRole.Arn}
+            - {Effect: Allow, Action: ['bedrock:InvokeModel'], Resource: [!Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.anthropic.claude-*', !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-*', !Sub 'arn:${AWS::Partition}:bedrock:::foundation-model/anthropic.claude-*']}
+            - {Effect: Allow, Action: [geo-routes:CalculateRouteMatrix], Resource: !Sub 'arn:${AWS::Partition}:geo-routes:${AWS::Region}::provider/default'}
+            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/${FlagsEnvironment.EnvironmentId}/configuration/${FlagsProfile.ConfigurationProfileId}'}
+      Events:
+        Queue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt DraftQueue.Arn
+            BatchSize: 1
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            ScalingConfig: {MaximumConcurrency: 2}
+  NightPlanWorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub '/aws/lambda/${NightPlanWorker}', RetentionInDays: 7}
+
+  # --- Webhooks to partner NGOs. Each event is tried 5 times over about 10 minutes, then kept for 4 days in a
+  # queue of its own: a partner's broken server is not our alarm. ---
+  HookFailures:
+    Type: AWS::SQS::Queue
+    Properties: {MessageRetentionPeriod: 345600, SqsManagedSseEnabled: true}
+  HookQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 120
+      MessageRetentionPeriod: 86400
+      SqsManagedSseEnabled: true
+      RedrivePolicy: {deadLetterTargetArn: !GetAtt HookFailures.Arn, maxReceiveCount: 5}
+  WebhookSender:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist-lambda/
+      Handler: webhooks.handler
+      Timeout: 20
+      MemorySize: 256
+      Environment:
+        Variables:
+          TENANT_ROLE_ARN: !GetAtt TenantRole.Arn
+          FIELD_KEY_ARN: !If [IsPrimary, !GetAtt FieldKey.Arn, !GetAtt FieldKeyReplica.Arn]
+          HOOK_QUEUE_URL: !Ref HookQueue
+          APPCONFIG_APP: !Ref FlagsApp
+          APPCONFIG_ENV: !GetAtt FlagsEnvironment.EnvironmentId
+          APPCONFIG_PROFILE: !GetAtt FlagsProfile.ConfigurationProfileId
+      Policies:
+        - Statement:
+            - {Effect: Allow, Action: [sts:AssumeRole, sts:TagSession], Resource: !GetAtt TenantRole.Arn}
+            - {Effect: Allow, Action: ['sqs:SendMessage'], Resource: !GetAtt HookQueue.Arn}
+            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/${FlagsEnvironment.EnvironmentId}/configuration/${FlagsProfile.ConfigurationProfileId}'}
+      Events:
+        Queue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt HookQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            ScalingConfig: {MaximumConcurrency: 5}
+  WebhookSenderLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub '/aws/lambda/${WebhookSender}', RetentionInDays: 7}
+
+  # --- Real-time: WebSocket API. Phones connect; the projector pushes a message after every write. ---
+  WsApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub '${AWS::StackName}-live'
+      ProtocolType: WEBSOCKET
+      RouteSelectionExpression: $request.body.action
+  WsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist-lambda/
+      Handler: ws.handler
+      Tracing: PassThrough
+      Timeout: 10
+      MemorySize: 128
+      Environment:
+        Variables:
+          CONNECTIONS_TABLE: !Ref Connections
+          AUTH_REQUIRED: !If [RequireAuth, '1', '']
+          USER_POOL_ID: !Ref UserPool
+          USER_POOL_CLIENT_ID: !Ref UserPoolClient
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query]
+              Resource: [!GetAtt Connections.Arn, !Sub '${Connections.Arn}/index/byId']
+  WsIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref WsApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${WsFunction.Arn}/invocations'
+  WsConnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: {ApiId: !Ref WsApi, RouteKey: $connect, Target: !Sub 'integrations/${WsIntegration}'}
+  WsDisconnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: {ApiId: !Ref WsApi, RouteKey: $disconnect, Target: !Sub 'integrations/${WsIntegration}'}
+  WsDefaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: {ApiId: !Ref WsApi, RouteKey: $default, Target: !Sub 'integrations/${WsIntegration}'}
+  WsStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref WsApi
+      StageName: live
+      AutoDeploy: true
+      DefaultRouteSettings: {ThrottlingBurstLimit: 100, ThrottlingRateLimit: 50}
+  WsPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref WsFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${WsApi}/*'
+
   Logs:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub '/aws/lambda/${WarmRoute}'
       RetentionInDays: 7
+  OptimiserLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub '/aws/lambda/${Optimiser}', RetentionInDays: 7}
+  ProjectorLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub '/aws/lambda/${Projector}', RetentionInDays: 7}
+  CheckinWorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub '/aws/lambda/${CheckinWorker}', RetentionInDays: 7}
+  WsFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub '/aws/lambda/${WsFunction}', RetentionInDays: 7}
+  # What each city costs: every request line carries its city and its price (backend/src/obs.ts).
+  CostByCityQuery:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub '${AWS::StackName}/Cost by city'
+      LogGroupNames: [!Ref Logs, !Ref OfficeLogs]
+      QueryString: |
+        filter message = "request"
+        | stats count(*) as requests, sum(operation = "deliver" and status = 200) as deliveries,
+            sum(readUnits) as read_units, sum(writeUnits) as write_units, sum(costMicroUsd) / 1000000 as usd by tenant
+        | sort usd desc
+  # --- One API address for both regions. Route 53 asks /open/v1/status, which answers 503 only when claims
+  # themselves are down, and moves traffic to the standby after about 90 seconds of failures. ---
+  ApiDomain:
+    Type: AWS::ApiGatewayV2::DomainName
+    Condition: HasDomain
+    Properties:
+      DomainName: !Ref ApiDomainName
+      DomainNameConfigurations: [{CertificateArn: !Ref CertificateArn, EndpointType: REGIONAL, SecurityPolicy: TLS_1_2}]
+  ApiDomainMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Condition: HasDomain
+    DependsOn: ApiDomain
+    Properties: {ApiId: !Ref Api, DomainName: !Ref ApiDomainName, Stage: !Ref ApiApiGatewayDefaultStage}
+  ApiHealth:
+    Type: AWS::Route53::HealthCheck
+    Condition: HasDomain
+    Properties:
+      HealthCheckConfig:
+        Type: HTTPS
+        FullyQualifiedDomainName: !Sub '${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+        ResourcePath: /open/v1/status
+        RequestInterval: 30
+        FailureThreshold: 3
+  ApiRecord:
+    Type: AWS::Route53::RecordSet
+    Condition: HasDomain
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref ApiDomainName
+      Type: A
+      SetIdentifier: !Ref Role
+      Failover: !If [IsPrimary, PRIMARY, SECONDARY]
+      HealthCheckId: !Ref ApiHealth
+      AliasTarget:
+        DNSName: !GetAtt ApiDomain.RegionalDomainName
+        HostedZoneId: !GetAtt ApiDomain.RegionalHostedZoneId
+        EvaluateTargetHealth: false
+  # --- Alarms: each one emails the ops topic when it fires and again when it clears. ---
+  LambdaErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: WarmRoute Lambda is throwing errors
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref WarmRoute}]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 5
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+      OKActions: [!Ref OpsTopic]
+  OfficeErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The back office function (night plans, webhooks, costs) is throwing errors. Claims are not affected
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref Office}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+  # Watches the new version only, during a canary deploy (the alias's latest version).
+  CanaryErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The new WarmRoute version is throwing errors (rolls back a canary deploy)
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - {Name: FunctionName, Value: !Ref WarmRoute}
+        - {Name: Resource, Value: !Sub '${WarmRoute}:live'}
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  # SLO: 99.5% of API requests succeed over 30 days (error budget 0.5%). Burn-rate alerts, as in the
+  # Google SRE workbook: page when the budget burns 14.4x too fast over 1 hour (2% of the month's
+  # budget gone), ticket when it burns 6x too fast over 6 hours. See docs/slo.md.
+  SloFastBurnAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: 'SLO fast burn: 5xx rate over 1 hour is above 14.4 x 0.5% (page)'
+      EvaluationPeriods: 1
+      Threshold: 0.072
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+      OKActions: [!Ref OpsTopic]
+      Metrics:
+        - Id: errors
+          ReturnData: false
+          MetricStat: {Metric: {Namespace: AWS/ApiGateway, MetricName: 5xx, Dimensions: [{Name: ApiId, Value: !Ref Api}]}, Period: 3600, Stat: Sum}
+        - Id: total
+          ReturnData: false
+          MetricStat: {Metric: {Namespace: AWS/ApiGateway, MetricName: Count, Dimensions: [{Name: ApiId, Value: !Ref Api}]}, Period: 3600, Stat: Sum}
+        - Id: burn
+          Expression: IF(total > 20, errors / total, 0)
+          Label: Error ratio (1h)
+          ReturnData: true
+  SloSlowBurnAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: 'SLO slow burn: 5xx rate over 6 hours is above 6 x 0.5% (ticket)'
+      EvaluationPeriods: 1
+      Threshold: 0.03
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+      Metrics:
+        - Id: errors
+          ReturnData: false
+          MetricStat: {Metric: {Namespace: AWS/ApiGateway, MetricName: 5xx, Dimensions: [{Name: ApiId, Value: !Ref Api}]}, Period: 21600, Stat: Sum}
+        - Id: total
+          ReturnData: false
+          MetricStat: {Metric: {Namespace: AWS/ApiGateway, MetricName: Count, Dimensions: [{Name: ApiId, Value: !Ref Api}]}, Period: 21600, Stat: Sum}
+        - Id: burn
+          Expression: IF(total > 50, errors / total, 0)
+          Label: Error ratio (6h)
+          ReturnData: true
+  Api5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The WarmRoute HTTP API is returning 5xx responses
+      Namespace: AWS/ApiGateway
+      MetricName: 5xx
+      Dimensions: [{Name: ApiId, Value: !Ref Api}]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 5
+      DatapointsToAlarm: 2
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+      OKActions: [!Ref OpsTopic]
+  LatencyP95Alarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: p95 request latency (WarmRoute/Latency, logged by the function) is above 2 seconds
+      Namespace: WarmRoute
+      MetricName: Latency
+      Dimensions: [{Name: service, Value: warmroute}]
+      ExtendedStatistic: p95
+      Period: 300
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 2000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+      OKActions: [!Ref OpsTopic]
+  # The plan on people's screens is getting old: the optimiser is stuck or far behind.
+  PlanLagAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Changes are waiting more than 30 seconds to be planned
+      Namespace: WarmRoute
+      MetricName: PlanLag
+      Dimensions: [{Name: service, Value: warmroute}]
+      ExtendedStatistic: p95
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 30000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+      OKActions: [!Ref OpsTopic]
+  QueueAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: WhatsApp and phone check-ins are waiting more than 5 minutes
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions: [{Name: QueueName, Value: !GetAtt CheckinQueue.QueueName}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 300
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+      OKActions: [!Ref OpsTopic]
+  DeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Something landed in the WarmRoute dead-letter queue (a failed job or an unsent low-stock alert)
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt FailedEvents.QueueName}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+      OKActions: [!Ref OpsTopic]
+  EveningJobAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The evening forecast check failed, so tonight's plan may be stale
+      Namespace: WarmRoute
+      MetricName: EveningJobFailures
+      Dimensions: [{Name: service, Value: warmroute}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref OpsTopic]
+      OKActions: [!Ref OpsTopic]
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub '${AWS::StackName}-warmroute'
+      DashboardBody: !Sub
+        - |
+          {
+            "start": "-PT3H",
+            "widgets": [
+              {"type": "text", "x": 0, "y": 0, "width": 24, "height": 2, "properties": {"markdown": "# WarmRoute, Ranchi winter relief\nRequests, claim races, re-plans and alerts. Structured logs: `${LogGroup}`. Traces: X-Ray service map for `${Fn}`."}},
+              {"type": "metric", "x": 0, "y": 2, "width": 8, "height": 6, "properties": {"title": "API requests and errors", "region": "${AWS::Region}", "stat": "Sum", "period": 60, "view": "timeSeries",
+                "metrics": [["AWS/ApiGateway", "Count", "ApiId", "${Api}"], [".", "4xx", ".", "."], [".", "5xx", ".", "."]]}},
+              {"type": "metric", "x": 8, "y": 2, "width": 8, "height": 6, "properties": {"title": "Request latency (ms)", "region": "${AWS::Region}", "period": 60, "view": "timeSeries",
+                "metrics": [["WarmRoute", "Latency", "service", "warmroute", {"stat": "p50", "label": "p50"}], ["...", {"stat": "p95", "label": "p95"}], ["...", {"stat": "p99", "label": "p99"}]],
+                "annotations": {"horizontal": [{"label": "p95 alarm", "value": 2000}]}}},
+              {"type": "metric", "x": 16, "y": 2, "width": 8, "height": 6, "properties": {"title": "Lambda", "region": "${AWS::Region}", "stat": "Sum", "period": 60, "view": "timeSeries",
+                "metrics": [["AWS/Lambda", "Invocations", "FunctionName", "${Fn}"], [".", "Errors", ".", "."], [".", "Throttles", ".", "."], [".", "ConcurrentExecutions", ".", ".", {"stat": "Maximum"}]]}},
+              {"type": "metric", "x": 0, "y": 8, "width": 8, "height": 6, "properties": {"title": "Claim races and write retries", "region": "${AWS::Region}", "stat": "Sum", "period": 60, "view": "timeSeries",
+                "metrics": [["WarmRoute", "ClaimConflicts", "service", "warmroute", {"label": "Claims lost (409)"}], [".", "WriteRetries", ".", ".", {"label": "Stale writes retried"}], [".", "IdempotentReplays", ".", ".", {"label": "Replays answered from receipt"}]]}},
+              {"type": "metric", "x": 8, "y": 8, "width": 8, "height": 6, "properties": {"title": "Optimiser", "region": "${AWS::Region}", "stat": "Sum", "period": 300, "view": "timeSeries",
+                "metrics": [["WarmRoute", "Plans", "service", "warmroute"], [".", "ChangesPlanned", ".", "."], [".", "PlanLag", ".", ".", {"stat": "p95", "label": "p95 wait (ms)", "yAxis": "right"}], [".", "OptimiserWins", ".", ".", {"label": "Min-cost-flow beat greedy"}], [".", "OptimiserKmSaved", ".", ".", {"label": "km saved", "yAxis": "right"}]]}},
+              {"type": "metric", "x": 16, "y": 8, "width": 8, "height": 6, "properties": {"title": "Alerts, jobs and dead letters", "region": "${AWS::Region}", "stat": "Sum", "period": 300, "view": "timeSeries",
+                "metrics": [["WarmRoute", "LowStockAlerts", "service", "warmroute"], [".", "DeadLettered", ".", "."], [".", "JobFailures", ".", "."], ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${Queue}", {"stat": "Maximum", "label": "DLQ depth"}]]}},
+              {"type": "metric", "x": 0, "y": 14, "width": 8, "height": 6, "properties": {"title": "DynamoDB", "region": "${AWS::Region}", "stat": "Sum", "period": 60, "view": "timeSeries",
+                "metrics": [["AWS/DynamoDB", "ConsumedWriteCapacityUnits", "TableName", "${Table}"], [".", "ConsumedReadCapacityUnits", ".", "."], [".", "TransactionConflict", ".", "."]]}},
+              {"type": "alarm", "x": 8, "y": 14, "width": 16, "height": 6, "properties": {"title": "Alarms", "alarms": ["${E}", "${A5}", "${P95}", "${DLQ}", "${Job}", "${Fast}", "${Slow}", "${Lag}", "${Age}"]}},
+              {"type": "log", "x": 0, "y": 20, "width": 24, "height": 8, "properties": {"title": "Slowest and failed requests (structured logs)", "region": "${AWS::Region}", "view": "table",
+                "query": "SOURCE '${LogGroup}' | fields @timestamp, tenant, operation, status, ms, conflicts, costMicroUsd, outcome | filter message = 'request' and (status >= 400 or ms > 500) | sort ms desc | limit 50"}},
+              {"type": "log", "x": 0, "y": 28, "width": 24, "height": 6, "properties": {"title": "Cost by city (API Gateway, Lambda, DynamoDB)", "region": "${AWS::Region}", "view": "table",
+                "query": "SOURCE '${LogGroup}' | SOURCE '${OfficeLog}' | filter message = 'request' | stats count(*) as requests, sum(operation = 'deliver' and status = 200) as deliveries, sum(costMicroUsd) / 1000000 as usd by tenant | sort usd desc"}}
+            ]
+          }
+        - Fn: !Ref WarmRoute
+          LogGroup: !Ref Logs
+          OfficeLog: !Ref OfficeLogs
+          Table: !If [IsPrimary, !Ref ReliefTable, !Ref ReplicaTableName]
+          Lag: !GetAtt PlanLagAlarm.Arn
+          Age: !GetAtt QueueAgeAlarm.Arn
+          Queue: !GetAtt FailedEvents.QueueName
+          E: !GetAtt LambdaErrorsAlarm.Arn
+          A5: !GetAtt Api5xxAlarm.Arn
+          P95: !GetAtt LatencyP95Alarm.Arn
+          DLQ: !GetAtt DeadLetterAlarm.Arn
+          Job: !GetAtt EveningJobAlarm.Arn
+          Fast: !GetAtt SloFastBurnAlarm.Arn
+          Slow: !GetAtt SloSlowBurnAlarm.Arn
 Outputs:
   ApiUrl:
     Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  AlertTopicArn:
+    Description: Subscribe more emails or phones with `aws sns subscribe`
+    Value: !Ref AlertTopic
+  PhotoBucketName:
+    Value: !Ref PhotoBucket
+  DashboardUrl:
+    Value: !Sub 'https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=${AWS::StackName}-warmroute'
+  DeadLetterQueueUrl:
+    Description: Inspect with `aws sqs receive-message --queue-url <url>`
+    Value: !Ref FailedEvents
+  OpsTopicArn:
+    Value: !Ref OpsTopic
+  WebSocketUrl:
+    Description: Set as VITE_WS_URL for instant updates
+    Value: !Sub 'wss://${WsApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/live'
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  LakeBucketName:
+    Condition: IsPrimary
+    Value: !Ref LakeBucket
+  AthenaWorkGroup:
+    Condition: IsPrimary
+    Value: !Ref AthenaWorkGroup
+  TableName:
+    Condition: IsPrimary
+    Value: !Ref ReliefTable
+  ApiHost:
+    Description: Origin for infra/edge.yaml
+    Value: !Sub '${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  FieldKeyArn:
+    Condition: IsPrimary
+    Value: !GetAtt FieldKey.Arn
+  FlagsConsole:
+    Description: Change feature flags here, then deploy them with the gradual strategy
+    Value: !Sub 'https://${AWS::Region}.console.aws.amazon.com/systems-manager/appconfig/applications/${FlagsApp}?region=${AWS::Region}'
+  CheckinQueueUrl:
+    Value: !Ref CheckinQueue

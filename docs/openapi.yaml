@@ -1,0 +1,506 @@
+openapi: 3.1.0
+info:
+  title: WarmRoute platform API
+  version: 2.2.0
+  description: |
+    The whole HTTP API; api-contract.md has longer notes on the core endpoints. A city served by another cell
+    answers 421 WRONG_CELL. Tests check this file against the router and infra/template.yaml. All requests may send
+    `x-warmroute-sandbox` (private demo). With AuthMode=cognito, send `Authorization: Bearer <Cognito id token>`;
+    in the demo, `x-warmroute-tenant` and `x-warmroute-role` stand in for it.
+  license: {name: CC BY 4.0 (open data endpoints), url: https://creativecommons.org/licenses/by/4.0/}
+servers:
+  - url: https://{api}.execute-api.ap-south-1.amazonaws.com
+    variables: {api: {default: example}}
+components:
+  securitySchemes:
+    cognito: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    JournalEntry:
+      type: object
+      required: [seq, at, action, data, summary]
+      properties:
+        seq: {type: integer}
+        at: {type: string, format: date-time}
+        action: {type: string, examples: [claim, deliver, donation, tick]}
+        data: {type: object}
+        requestId: {type: string}
+        actor: {type: string, examples: ['volunteer:vol-riya']}
+        summary: {type: string}
+    Error: {type: object, required: [error], properties: {error: {type: string}, alternativeBundleId: {type: string}}}
+    Bundle:
+      type: object
+      required: [id, item, quantity, status, version]
+      properties:
+        id: {type: string}
+        item: {enum: [blanket, jacket]}
+        quantity: {type: integer, minimum: 1}
+        status: {enum: [available, claimed, in_transit, delivered]}
+        shelterId: {type: string}
+        volunteerId: {type: string}
+        version: {type: integer}
+    Coverage:
+      type: object
+      required: [shelterId, item, need, covered, delivered]
+      properties: {shelterId: {type: string}, item: {enum: [blanket, jacket]}, need: {type: integer}, covered: {type: integer}, delivered: {type: integer}}
+    State:
+      type: object
+      required: [forecast, shelters, points, bundles, volunteers, statuses, allocations, events, updatedAt]
+      properties:
+        bundles: {type: array, items: {$ref: '#/components/schemas/Bundle'}}
+        statuses: {type: array, items: {$ref: '#/components/schemas/Coverage'}}
+        planPending: {type: boolean}
+        nightPlan: {$ref: '#/components/schemas/NightPlan'}
+        updatedAt: {type: string}
+    Status:
+      type: object
+      required: [at, cell, region, overall, cities]
+      properties:
+        overall: {enum: [ok, degraded, down]}
+        cities:
+          type: array
+          items:
+            type: object
+            required: [id, name, checks]
+            properties: {checks: {type: array, items: {type: object, required: [name, ok, detail], properties: {name: {type: string}, ok: {type: boolean}, detail: {type: string}}}}}
+    TourPlan:
+      type: object
+      required: [startsAt, source, tours, unserved, km, separateKm, pairs]
+      properties:
+        startsAt: {type: string}
+        source: {enum: [amazon-location, straight-line]}
+        km: {type: number}
+        separateKm: {type: number, description: The same deliveries with one bundle per trip}
+        pairs: {type: integer}
+        unserved: {type: array, items: {type: object, required: [bundleId, reason], properties: {bundleId: {type: string}, reason: {enum: [capacity, time]}}}}
+        tours:
+          type: array
+          items:
+            type: object
+            required: [volunteerId, name, vehicle, capacity, stops, km, minutes, finish]
+            properties:
+              volunteerId: {type: string}
+              name: {type: string}
+              vehicle: {enum: [bicycle, scooter, car]}
+              capacity: {type: integer}
+              km: {type: number}
+              minutes: {type: integer}
+              finish: {type: string}
+              stops:
+                type: array
+                items:
+                  type: object
+                  required: [kind, placeId, name, arrive, leave, bundleIds, items, load]
+                  properties:
+                    kind: {enum: [pickup, dropoff]}
+                    placeId: {type: string}
+                    name: {type: string}
+                    arrive: {type: string}
+                    leave: {type: string}
+                    bundleIds: {type: array, items: {type: string}}
+                    items: {type: integer}
+                    load: {type: integer}
+    NightPlanText: {type: object, required: [headline, steps], properties: {headline: {type: string}, steps: {type: array, items: {type: string}}}}
+    NightPlan:
+      type: object
+      required: [id, at, status, source, promptVersion, basis, en, hi, focus, ask, tools]
+      properties:
+        id: {type: string}
+        at: {type: string, format: date-time}
+        status: {enum: [drafting, draft, approved, rejected]}
+        source: {enum: [bedrock, rules]}
+        model: {type: string}
+        promptVersion: {type: string}
+        basis: {type: string, description: The temperature and headcounts it was written for}
+        en: {$ref: '#/components/schemas/NightPlanText'}
+        hi: {$ref: '#/components/schemas/NightPlanText'}
+        focus: {type: array, items: {type: string}}
+        ask: {type: object, required: [blanket, jacket], properties: {blanket: {type: integer}, jacket: {type: integer}}}
+        tools: {type: array, items: {type: object, required: [name, input], properties: {name: {type: string}, input: {type: object}}}}
+        note: {type: string}
+        decidedAt: {type: string}
+        decidedBy: {type: string}
+    AiLog:
+      type: object
+      required: [entries, byModel, byRules, decidedByPeople]
+      properties:
+        byModel: {type: integer}
+        byRules: {type: integer}
+        decidedByPeople: {type: integer}
+        entries:
+          type: array
+          items:
+            type: object
+            required: [at, kind, summary, seq]
+            properties:
+              at: {type: string}
+              kind: {enum: [plan-drafted, plan-approved, plan-rejected, checkin-read, checkin-confirmed, checkin-dismissed]}
+              source: {enum: [bedrock, rules]}
+              model: {type: string}
+              by: {type: string}
+              summary: {type: string}
+              tools: {type: array, items: {type: string}}
+              tokens: {type: object, properties: {input: {type: integer}, output: {type: integer}}}
+              seq: {type: integer}
+    AssistantReply:
+      type: object
+      required: [text, lang, source, pages, tools]
+      properties:
+        text: {type: string}
+        lang: {enum: [en, hi]}
+        source: {enum: [bedrock, rules]}
+        pages: {type: array, items: {type: string}, description: Pages of the app that help}
+        tools: {type: array, items: {type: string}, description: What it looked up}
+    Flags:
+      type: object
+      required: [ai_night_plan, webhooks, optimiser_v2]
+      properties:
+        ai_night_plan: {type: object, required: [enabled], properties: {enabled: {type: boolean}}}
+        webhooks: {type: object, required: [enabled], properties: {enabled: {type: boolean}}}
+        optimiser_v2: {type: object, required: [enabled, share], properties: {enabled: {type: boolean}, share: {type: integer, minimum: 0, maximum: 100}}}
+    FlagsView:
+      type: object
+      required: [source, editable, flags]
+      properties: {source: {enum: [appconfig, local]}, editable: {type: boolean}, flags: {$ref: '#/components/schemas/Flags'}}
+    Experiment:
+      type: object
+      required: [enabled, share, now, plans, onV2, fallbacks, verdict]
+      properties:
+        enabled: {type: boolean}
+        share: {type: integer}
+        now: {enum: [v1, v2]}
+        plans: {type: integer}
+        onV2: {type: integer}
+        fallbacks: {type: integer, description: Times v2 was less fair and v1 was used instead}
+        kmDiff: {type: object, required: [mean, low, high], description: 'v2 minus v1 in km per plan, with a 95% range', properties: {mean: {type: number}, low: {type: number}, high: {type: number}}}
+        verdict: {enum: ['off', collecting, better, no-difference, worse]}
+    WebhookEventType: {type: string, enum: [bundle.claimed, bundle.delivered, bundle.released, stock.low, plan.changed, donation.recorded, headcount.updated, night_plan.approved]}
+    Webhook:
+      type: object
+      required: [id, url, events, createdAt, active, failures]
+      properties:
+        id: {type: string}
+        url: {type: string, format: uri}
+        events: {type: array, items: {$ref: '#/components/schemas/WebhookEventType'}}
+        createdAt: {type: string, format: date-time}
+        active: {type: boolean}
+        failures: {type: integer, description: In a row. Ten switch the webhook off}
+        secret: {type: string, description: 'Only in the answer to POST /webhooks. Keep it; it is not shown again'}
+    Webhooks:
+      type: object
+      required: [webhooks, deliveries]
+      properties:
+        webhooks: {type: array, items: {$ref: '#/components/schemas/Webhook'}}
+        deliveries:
+          type: array
+          items:
+            type: object
+            required: [at, webhookId, type, messageId, ok, status, ms]
+            properties: {at: {type: string}, webhookId: {type: string}, type: {type: string}, messageId: {type: string}, ok: {type: boolean}, status: {type: integer}, ms: {type: number}, note: {type: string}}
+    WebhookEvent:
+      description: The body of every webhook. Ids and quantities only, never a person's name
+      type: object
+      required: [type, timestamp, data]
+      properties: {type: {type: string}, timestamp: {type: string, format: date-time}, data: {type: object}}
+    Costs:
+      type: object
+      required: [tenant, source, days, monthToDate, monthForecast, fixedShare, season]
+      properties:
+        tenant: {type: string}
+        source: {enum: [logs, metered, estimate]}
+        monthToDate: {type: number}
+        monthForecast: {type: number}
+        perDelivery: {type: number}
+        fixedShare: {type: number}
+        season: {enum: [winter, off-season]}
+        anomaly: {type: object, properties: {day: {type: string}, usd: {type: number}, usual: {type: number}}}
+        days:
+          type: array
+          items: {type: object, required: [day, requests, deliveries, readUnits, writeUnits, usd], properties: {day: {type: string}, requests: {type: integer}, deliveries: {type: integer}, readUnits: {type: number}, writeUnits: {type: number}, usd: {type: number}}}
+    Lite:
+      type: object
+      required: [at, t, p, b, mine]
+      properties:
+        at: {type: string}
+        t: {type: number, description: Minimum temperature tonight}
+        p: {type: object, description: 'Places by id: [name, lat, lng]'}
+        b: {type: array, items: {type: array}, description: 'Open bundles and yours: [id, b|j, quantity, from, to, a|c|t, heldUntil]'}
+        mine: {type: array, items: {type: string}}
+    SyncOp:
+      type: object
+      required: [kind, bundleId, volunteerId, requestId, hlc]
+      properties:
+        kind: {enum: [claim, pickup, deliver, release]}
+        bundleId: {type: string}
+        volunteerId: {type: string}
+        requestId: {type: string}
+        hlc: {type: string, pattern: '^\d{13}:\d{4}:[a-z0-9-]+$', description: 'Hybrid logical clock: wall ms, counter, device'}
+    OpenShelter:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        lat: {type: number}
+        lng: {type: number}
+        kind: {enum: [indoor, outdoor]}
+        people: {type: integer}
+        need: {type: object, properties: {blanket: {type: integer}, jacket: {type: integer}}}
+        covered: {type: object, properties: {blanket: {type: integer}, jacket: {type: integer}}}
+        shortfall: {type: object, properties: {blanket: {type: integer}, jacket: {type: integer}}}
+        updatedAt: {type: string, format: date-time}
+security: [{cognito: []}, {}]
+paths:
+  /state:
+    get:
+      operationId: getState
+      summary: Everything one screen needs, with coverage and reasons
+      responses:
+        '200':
+          description: State. `planPending` is true while a change waits a few seconds for the optimiser.
+          content: {application/json: {schema: {$ref: '#/components/schemas/State'}}}
+  /bundles/{id}/claim:
+    post:
+      operationId: claimBundle
+      summary: Claim a bundle for 15 minutes. One conditional transaction on that bundle's item
+      parameters: &id [{name: id, in: path, required: true, schema: {type: string}}]
+      requestBody: &who
+        content: {application/json: {schema: {type: object, required: [volunteerId, requestId], properties: {volunteerId: {type: string}, requestId: {type: string}, holdMinutes: {type: integer, minimum: 15, maximum: 120, description: Claims only. Longer for a route with several stops}}}}}
+      responses:
+        '200': {description: Bundle, content: {application/json: {schema: {$ref: '#/components/schemas/Bundle'}}}}
+        '409': {description: 'ALREADY_CLAIMED with alternativeBundleId, or NOT_CLAIMABLE', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /bundles/{id}/pickup: {post: {operationId: pickUpBundle, summary: Pick up a claimed bundle, parameters: *id, requestBody: *who, responses: {'200': {description: Bundle, content: {application/json: {schema: {$ref: '#/components/schemas/Bundle'}}}}}}}
+  /bundles/{id}/deliver: {post: {operationId: deliverBundle, summary: Mark a bundle delivered, parameters: *id, requestBody: *who, responses: {'200': {description: Bundle, content: {application/json: {schema: {$ref: '#/components/schemas/Bundle'}}}}}}}
+  /bundles/{id}/release: {post: {operationId: releaseBundle, summary: Give up a claim, parameters: *id, requestBody: *who, responses: {'200': {description: Bundle, content: {application/json: {schema: {$ref: '#/components/schemas/Bundle'}}}}}}}
+  /bundles/{id}/photo-upload: {post: {operationId: createPhotoUpload, summary: A presigned S3 URL for a delivery photo, parameters: *id, responses: {'200': {description: '{key, uploadUrl}'}}}}
+  /bundles/{id}/photo: {post: {operationId: attachPhoto, summary: Attach an uploaded photo, parameters: *id, responses: {'200': {description: Bundle}}}}
+  /bundles/{id}/photo-view: {post: {operationId: viewPhoto, summary: A short-lived URL to see the photo, parameters: *id, responses: {'200': {description: '{url}'}}}}
+  /shelters/{id}/external-donation:
+    post:
+      operationId: recordDonation
+      summary: Record supplies that arrived some other way; the optimiser re-plans within seconds
+      parameters: *id
+      requestBody:
+        content: {application/json: {schema: {type: object, required: [item, quantity, requestId], properties: {item: {enum: [blanket, jacket]}, quantity: {type: integer, minimum: 1, maximum: 10000}, requestId: {type: string}}}}}
+      responses: {'200': {description: State, content: {application/json: {schema: {$ref: '#/components/schemas/State'}}}}}
+  /shelters/{id}/checkin: {post: {operationId: readCheckin, summary: Read a free-text check-in (a proposal; nothing is saved), parameters: *id, responses: {'200': {description: CheckinProposal}}}}
+  /shelters/{id}/headcount: {post: {operationId: setHeadcount, summary: Save tonight's headcount, parameters: *id, responses: {'200': {description: State, content: {application/json: {schema: {$ref: '#/components/schemas/State'}}}}}}}
+  /routes: {post: {operationId: getRoute, summary: Road route from a collection point to a shelter, responses: {'200': {description: RouteInfo}}}}
+  /tours:
+    post:
+      operationId: planTours
+      summary: Tonight's deliveries as multi-stop routes, with capacities and time windows (read-only)
+      description: Roles coordinator and volunteer. A volunteer gets only their own route.
+      requestBody:
+        content: {application/json: {schema: {type: object, properties: {volunteerId: {type: string}, start: {type: string, pattern: '^[0-2][0-9]:[0-5][0-9]$', description: 'Local start time; default now in the evening, else 18:00'}}}}}
+      responses:
+        '200': {description: TourPlan, content: {application/json: {schema: {$ref: '#/components/schemas/TourPlan'}}}}
+  /lite:
+    get:
+      operationId: getLite
+      summary: One evening in about 1 KB, for phones on 2G
+      description: Roles coordinator and volunteer. Open bundles, plus the caller's own.
+      responses: {'200': {description: LiteView, content: {application/json: {schema: {$ref: '#/components/schemas/Lite'}}}}}
+  /assistant:
+    post:
+      operationId: askAssistant
+      summary: Ask the chat helper about tonight or about the app
+      description: Every role, each limited to what it may see. Reads only, and the question is not stored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question]
+              properties:
+                question: {type: string, maxLength: 300}
+                lang: {enum: [en, hi], description: The app's language. A question in Hindi or Hinglish is answered in Hindi}
+                history: {type: array, maxItems: 12, description: The last few messages, items: {type: object, required: [role, text], properties: {role: {enum: [user, assistant]}, text: {type: string}}}}
+      responses:
+        '200': {description: AssistantReply, content: {application/json: {schema: {$ref: '#/components/schemas/AssistantReply'}}}}
+        '400': {description: INVALID_QUESTION or INVALID_HISTORY}
+  /briefing/draft:
+    post:
+      operationId: draftNightPlan
+      summary: Ask for tonight's plan in words, in English and Hindi
+      description: Coordinator. On AWS Claude writes it in about a minute; until then nightPlan.status is `drafting`.
+      responses: {'200': {description: State. See nightPlan, content: {application/json: {schema: {$ref: '#/components/schemas/State'}}}}}
+  /briefing/{id}/{decision}:
+    post:
+      operationId: decideNightPlan
+      summary: Approve or reject the drafted plan (coordinator)
+      description: Approving makes the routes serve its focus shelters first. It moves no bundle by itself.
+      parameters: &decide
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: decision, in: path, required: true, schema: {enum: [confirm, dismiss]}}
+      requestBody: &rid
+        content: {application/json: {schema: {type: object, required: [requestId], properties: {requestId: {type: string}}}}}
+      responses:
+        '200': {description: State, content: {application/json: {schema: {$ref: '#/components/schemas/State'}}}}
+        '409': {description: 'ALREADY_RESOLVED, or PLAN_OUT_OF_DATE when the weather or a headcount changed', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /ai-log: {get: {operationId: getAiLog, summary: What AI read and wrote, and what people decided about it, description: Roles coordinator and viewer., responses: {'200': {description: AiLogView, content: {application/json: {schema: {$ref: '#/components/schemas/AiLog'}}}}}}}
+  /inbox/{id}/reveal:
+    post:
+      operationId: revealCheckin
+      summary: Open the original of a masked check-in message (coordinator). Every use is logged
+      parameters: *id
+      responses:
+        '200': {description: The message, content: {application/json: {schema: {type: object, required: [text], properties: {text: {type: string}}}}}}
+        '410': {description: MESSAGE_ERASED. Originals are kept for a day or until answered, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /volunteers/{id}/forget:
+    post:
+      operationId: forgetVolunteer
+      summary: Erase a volunteer's name and location (the volunteer, or a coordinator)
+      parameters: *id
+      requestBody: *rid
+      responses:
+        '200': {description: State, content: {application/json: {schema: {$ref: '#/components/schemas/State'}}}}
+        '409': {description: HAS_BUNDLES, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /flags:
+    get: {operationId: getFlags, summary: Feature flags, responses: {'200': {description: FlagsView, content: {application/json: {schema: {$ref: '#/components/schemas/FlagsView'}}}}}}
+    post:
+      operationId: setFlags
+      summary: Change flags (coordinator). In the demo only; on AWS they change in AppConfig
+      requestBody: {content: {application/json: {schema: {$ref: '#/components/schemas/Flags'}}}}
+      responses:
+        '200': {description: FlagsView, content: {application/json: {schema: {$ref: '#/components/schemas/FlagsView'}}}}
+        '409': {description: MANAGED_BY_APPCONFIG, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /experiments: {get: {operationId: getExperiment, summary: The optimiser experiment so far, responses: {'200': {description: ExperimentView, content: {application/json: {schema: {$ref: '#/components/schemas/Experiment'}}}}}}}
+  /webhooks:
+    get: {operationId: listWebhooks, summary: This city's webhooks and recent deliveries (coordinator), responses: {'200': {description: WebhooksView, content: {application/json: {schema: {$ref: '#/components/schemas/Webhooks'}}}}}}
+    post:
+      operationId: addWebhook
+      summary: Add a webhook (coordinator). At most 5 per city
+      requestBody:
+        content: {application/json: {schema: {type: object, required: [url, events], properties: {url: {type: string, format: uri, description: HTTPS on port 443}, events: {type: array, minItems: 1, items: {$ref: '#/components/schemas/WebhookEventType'}}}}}}
+      responses:
+        '200': {description: The webhook with its signing secret, content: {application/json: {schema: {$ref: '#/components/schemas/Webhook'}}}}
+        '400': {description: 'INVALID_URL, HTTPS_ONLY, PRIVATE_ADDRESS or INVALID_EVENTS', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '409': {description: TOO_MANY_WEBHOOKS, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /webhooks/{id}/test: {post: {operationId: testWebhook, summary: Send a test event, parameters: *id, responses: {'200': {description: WebhooksView, content: {application/json: {schema: {$ref: '#/components/schemas/Webhooks'}}}}}}}
+  /webhooks/{id}/delete: {post: {operationId: deleteWebhook, summary: Remove a webhook, parameters: *id, responses: {'200': {description: WebhooksView, content: {application/json: {schema: {$ref: '#/components/schemas/Webhooks'}}}}}}}
+  /costs: {get: {operationId: getCosts, summary: What this city costs, description: Roles coordinator and viewer. API Gateway, Lambda and DynamoDB; updated every night., responses: {'200': {description: CostsView, content: {application/json: {schema: {$ref: '#/components/schemas/Costs'}}}}}}}
+  /demo/reset: {post: {operationId: resetDemo, summary: Start the demo again, responses: {'200': {description: State, content: {application/json: {schema: {$ref: '#/components/schemas/State'}}}}}}}
+  /demo/forecast: {post: {operationId: setForecast, summary: Set tonight's temperature, responses: {'200': {description: State, content: {application/json: {schema: {$ref: '#/components/schemas/State'}}}}}}}
+  /demo/forecast-check: {post: {operationId: checkForecast, summary: Run the evening forecast check now, responses: {'200': {description: State, content: {application/json: {schema: {$ref: '#/components/schemas/State'}}}}}}}
+  /open/v1/status:
+    get:
+      operationId: getStatus
+      security: [{}]
+      summary: Public service status per city. 503 only when claims are down
+      responses:
+        '200': {description: StatusView, content: {application/json: {schema: {$ref: '#/components/schemas/Status'}}}}
+        '503': {description: StatusView with overall = down}
+  /events:
+    get:
+      operationId: getEvents
+      summary: The journal (newest 200 entries) and read models projected from it
+      description: Roles coordinator and viewer.
+      responses:
+        '200': {description: EventsView}
+        '403': {description: Role not allowed}
+  /events/replay:
+    post:
+      operationId: replayEvents
+      summary: The state right after journal entry `seq` ("rewind the night"); read-only
+      requestBody:
+        content: {application/json: {schema: {type: object, required: [seq], properties: {seq: {type: integer, minimum: 0}}}}}
+      responses:
+        '200': {description: State}
+  /sync:
+    post:
+      operationId: syncOffline
+      summary: Send offline taps; applied in clock order with conflict rules
+      description: |
+        Outcomes per tap: applied, duplicate, reconciled (a pick-up or delivery after the claim expired
+        offline, accepted because nobody else took the bundle), lost-race (with alternativeBundleId),
+        superseded (a later tap on a bundle lost to someone else, or a cancel for an ended claim), rejected.
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, required: [deviceId, ops], properties: {deviceId: {type: string}, ops: {type: array, maxItems: 50, items: {$ref: '#/components/schemas/SyncOp'}}}}
+      responses:
+        '200': {description: '{results: [{requestId, outcome, detail, alternativeBundleId?}], state}'}
+  /whatif:
+    post:
+      operationId: whatIf
+      summary: Monte Carlo risk of a changed night, on a copy; never changes the live plan
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                minTempC: {type: number}
+                headcountPct: {type: number, minimum: -50, maximum: 100}
+                extraBlankets: {type: integer, maximum: 500}
+                extraJackets: {type: integer, maximum: 500}
+                noShowRate: {type: number, minimum: 0, maximum: 0.9}
+                scenarios: {type: integer, minimum: 20, maximum: 1000, default: 300}
+      responses:
+        '200': {description: 'WhatIfResult: baseline, whatIf, risk {expectedShort, p90Short, shelters[pLow]}, robust'}
+  /insights:
+    get:
+      operationId: getInsights
+      summary: Demand forecast (P10/P50/P90 per shelter), the fitted model, history and saved Athena queries
+      responses:
+        '200': {description: InsightsView}
+  /inbox/{id}/{decision}:
+    post:
+      operationId: decideCheckin
+      summary: Confirm or dismiss a WhatsApp / phone check-in (coordinator)
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: decision, in: path, required: true, schema: {enum: [confirm, dismiss]}}
+      requestBody:
+        content: {application/json: {schema: {type: object, required: [requestId], properties: {requestId: {type: string}}}}}
+      responses:
+        '200': {description: State}
+        '409': {description: ALREADY_RESOLVED}
+  /tenants:
+    get:
+      operationId: listCities
+      security: [{}]
+      summary: The NGO networks (tenants) on this deployment
+      responses:
+        '200': {description: '[{id, name, city}]'}
+  /integrations/whatsapp:
+    post:
+      operationId: receiveWhatsApp
+      security: [{}]
+      summary: Incoming WhatsApp message ("<shelter code> <text>"); queued for a coordinator
+      parameters:
+        - {name: x-signature, in: header, description: 'hex HMAC-SHA256 of the raw body with the secret in SSM', schema: {type: string}}
+      requestBody:
+        content: {application/json: {schema: {type: object, required: [from, text], properties: {from: {type: string}, text: {type: string, maxLength: 500}}}}}
+      responses:
+        '200': {description: '{accepted, reply}: the reply to send back to the sender'}
+        '401': {description: BAD_SIGNATURE}
+  /integrations/ivr:
+    post:
+      operationId: receiveIvr
+      security: [{}]
+      summary: Keypad digits from a phone line ("code*people*children*elderly*outdoor#")
+      parameters:
+        - {name: x-signature, in: header, schema: {type: string}}
+      requestBody:
+        content: {application/json: {schema: {type: object, required: [from, digits], properties: {from: {type: string}, digits: {type: string, pattern: '^[0-9*#]{1,40}$'}}}}}
+      responses:
+        '200': {description: '{accepted, reply}: text for the IVR to read out'}
+  /open/v1/shelters:
+    get:
+      operationId: getOpenShelters
+      security: [{}]
+      summary: Open data. Tonight's need per shelter; totals only, no personal data
+      parameters: [{name: tenant, in: query, description: City; the default is ranchi, schema: {type: string}}]
+      responses:
+        '200':
+          description: OK
+          content: {application/json: {schema: {type: object, properties: {license: {type: string}, shelters: {type: array, items: {$ref: '#/components/schemas/OpenShelter'}}}}}}
+  /open/v1/needs.csv:
+    get:
+      operationId: getNeedsCsv
+      security: [{}]
+      summary: The same as CSV
+      parameters: [{name: tenant, in: query, description: City; the default is ranchi, schema: {type: string}}]
+      responses:
+        '200': {description: text/csv}

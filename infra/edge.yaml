@@ -1,0 +1,70 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: CloudFront in front of one WarmRoute cell's public data, with the standby region behind it (docs/adr/0012)
+Parameters:
+  PrimaryApiHost: {Type: String, Description: ApiHost output of the cell's primary stack}
+  StandbyApiHost: {Type: String, Default: '', Description: ApiHost output of the standby stack}
+Conditions:
+  HasStandby: !Not [!Equals [!Ref StandbyApiHost, '']]
+Resources:
+  # The cache key is the path, the city (?tenant=) and the compression. Nothing personal is ever sent on:
+  # no cookies, no sign-in and no sandbox name, so only shared public data can be cached.
+  OpenDataCache:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Sub '${AWS::StackName}-open-data'
+        MinTTL: 0
+        DefaultTTL: 60
+        MaxTTL: 300
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingBrotli: true
+          EnableAcceptEncodingGzip: true
+          CookiesConfig: {CookieBehavior: none}
+          HeadersConfig: {HeaderBehavior: none}
+          QueryStringsConfig: {QueryStringBehavior: whitelist, QueryStrings: [tenant]}
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: WarmRoute public data
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        # India is in price class 200; class 100 would serve Ranchi from Europe.
+        PriceClass: PriceClass_200
+        Origins:
+          - Id: primary
+            DomainName: !Ref PrimaryApiHost
+            CustomOriginConfig: {OriginProtocolPolicy: https-only, OriginSSLProtocols: [TLSv1.2], OriginReadTimeout: 10}
+          - Id: standby
+            DomainName: !If [HasStandby, !Ref StandbyApiHost, !Ref PrimaryApiHost]
+            CustomOriginConfig: {OriginProtocolPolicy: https-only, OriginSSLProtocols: [TLSv1.2], OriginReadTimeout: 10}
+        OriginGroups:
+          Quantity: 1
+          Items:
+            - Id: either-region
+              FailoverCriteria: {StatusCodes: {Quantity: 4, Items: [500, 502, 503, 504]}}
+              Members: {Quantity: 2, Items: [{OriginId: primary}, {OriginId: standby}]}
+        DefaultCacheBehavior:
+          TargetOriginId: either-region
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: !Ref OpenDataCache
+          ResponseHeadersPolicyId: 5cc3b908-e619-4b99-88e5-2cf7f45965bd # AWS managed: CORS with preflight for any site
+          FunctionAssociations:
+            - {EventType: viewer-request, FunctionARN: !GetAtt OnlyPublicPaths.FunctionMetadata.FunctionARN}
+  OnlyPublicPaths:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub '${AWS::StackName}-public-only'
+      AutoPublish: true
+      FunctionConfig: {Comment: Only /open and /tenants are served from the edge, Runtime: cloudfront-js-2.0}
+      FunctionCode: |
+        function handler(event) {
+          var uri = event.request.uri;
+          if (uri.indexOf('/open/') === 0 || uri === '/tenants') return event.request;
+          return { statusCode: 404, statusDescription: 'Not Found' };
+        }
+Outputs:
+  EdgeUrl: {Value: !Sub 'https://${Distribution.DomainName}'}

@@ -3,6 +3,9 @@ import { ClaimConflictError, type State } from '../../../shared/contract';
 import { api, newRequestId } from '../api';
 import { Qr } from '../components/Qr';
 import { linkTo } from '../sandbox';
+import { friendly } from '../errors';
+import { useT } from '../i18n';
+import { usePhotoUrl } from '../components/VolunteerPhone';
 
 const STATUS_TEXT: Record<string, string> = {
   available: 'Waiting at the pick-up point',
@@ -18,15 +21,17 @@ const STATUS_TEXT: Record<string, string> = {
  */
 export function BundleView({ state, bundleId }: { state: State; bundleId?: string }) {
   const b = state.bundles.find((x) => x.id === bundleId);
-  const [volunteer, setVolunteer] = useState<string>(b?.volunteerId ?? state.volunteers[0]?.id ?? '');
+  const [volunteer, setVolunteer] = useState<string>(b?.volunteerId ?? state.volunteers.find((v) => !v.left)?.id ?? '');
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { t, te } = useT();
+  const photo = usePhotoUrl(b ?? { id: '', pointId: '', item: 'blanket', quantity: 0, status: 'available', version: 0 });
   if (!b) {
     return (
       <div className="page">
-        <h1>Bundle not found</h1>
+        <h1>{t('Bundle not found')}</h1>
         <p className="muted">
-          No bundle called {bundleId} in this demo. <a href="#/labels">See all labels</a>.
+          {t('No bundle called {id} in this demo.', { id: bundleId ?? '' })} <a href="#/labels">{t('See all labels')}</a>
         </p>
       </div>
     );
@@ -44,7 +49,7 @@ export function BundleView({ state, bundleId }: { state: State; bundleId?: strin
       await fn();
       setMsg(ok);
     } catch (e) {
-      setMsg(e instanceof ClaimConflictError ? 'Someone else claimed it a moment earlier.' : e instanceof Error ? e.message : String(e));
+      setMsg(e instanceof ClaimConflictError ? t('Someone else claimed this bundle a moment before you.') : t(friendly(e)));
     } finally {
       setBusy(false);
     }
@@ -54,32 +59,39 @@ export function BundleView({ state, bundleId }: { state: State; bundleId?: strin
     <div className="page bundle-page">
       <div className="card bundle-hero">
         <div>
-          <div className="eyebrow">Bundle {b.id}</div>
+          <div className="eyebrow">{t('Bundle {id}', { id: b.id })}</div>
           <h1>
-            {b.quantity} {b.item}s
+            {b.quantity} {t(b.item + 's')}
           </h1>
-          <div className={`status-line st-${b.status}`}>{STATUS_TEXT[b.status]}</div>
+          <div className={`status-line st-${b.status}`}>{t(STATUS_TEXT[b.status])}</div>
           <div className="route">
             <span>{point?.name}</span>
             <span className="arrow">→</span>
-            <span className="to">{shelter(b.shelterId) ?? 'Spare: every shelter is covered'}</span>
+            <span className="to">{shelter(b.shelterId) ?? t('Spare: every shelter is covered')}</span>
           </div>
-          {reason && <p className="muted small">{reason}</p>}
+          {reason && <p className="muted small">{te(reason)}</p>}
         </div>
         <div className="center">
           <Qr value={linkTo('/b/' + b.id)} />
-          <div className="muted tiny">Scan to follow this bundle</div>
+          <div className="muted tiny">{t('Scan to follow this bundle')}</div>
         </div>
       </div>
 
-      <h2 className="section-title">Journey</h2>
+      {photo && (
+        <div className="card">
+          <div className="eyebrow">📷 {t('Proof of delivery')}</div>
+          <img className="delivery-photo large" src={photo} alt={t('Delivery photo')} />
+        </div>
+      )}
+
+      <h2 className="section-title">{t('Journey')}</h2>
       <ol className="timeline">
         {(b.history ?? []).map((h, i) => (
           <li key={i}>
             <span className="tl-time">{new Date(h.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
             <span>
-              <b>{STATUS_TEXT[h.status]}</b>
-              {h.shelterId && <> · for {shelter(h.shelterId)}</>}
+              <b>{t(STATUS_TEXT[h.status])}</b>
+              {h.shelterId && <> · {t('for {shelter}', { shelter: shelter(h.shelterId) ?? '' })}</>}
               {h.volunteerId && h.status !== 'available' && <> · {who(h.volunteerId)}</>}
             </span>
           </li>
@@ -88,34 +100,34 @@ export function BundleView({ state, bundleId }: { state: State; bundleId?: strin
 
       {b.status !== 'delivered' && (
         <div className="card">
-          <div className="eyebrow">Volunteer? (no login in the demo)</div>
+          <div className="eyebrow">{t('Volunteer? (no login in the demo)')}</div>
           {b.status === 'available' && (
             <div className="row gap">
-              <select value={volunteer} onChange={(e) => setVolunteer(e.target.value)} aria-label="Volunteer">
-                {state.volunteers.map((v) => (
+              <select value={volunteer} onChange={(e) => setVolunteer(e.target.value)} aria-label={t('Volunteer')}>
+                {state.volunteers.filter((v) => !v.left).map((v) => (
                   <option key={v.id} value={v.id}>
-                    I'm {v.name}
+                    {t('I’m {name}', { name: v.name })}
                   </option>
                 ))}
               </select>
               <button className="btn" disabled={busy || !b.shelterId}
-                onClick={() => act(() => api.claim(b.id, { volunteerId: volunteer, requestId: newRequestId() }), `Claimed. Pick it up within 15 minutes.`)}>
-                Claim this bundle
+                onClick={() => act(() => api.claim(b.id, { volunteerId: volunteer, requestId: newRequestId() }), t('You claimed {id}. Pick it up within 15 minutes.', { id: b.id }))}>
+                {t('Claim this bundle')}
               </button>
             </div>
           )}
           {b.status === 'claimed' && (
-            <button className="btn" disabled={busy} onClick={() => act(() => api.pickup(b.id, { volunteerId: owner }), 'Picked up. Drive safe.')}>
-              {who(owner)}: I've picked it up
+            <button className="btn" disabled={busy} onClick={() => act(() => api.pickup(b.id, { volunteerId: owner }), t('Picked up {id}. Drive safe.', { id: b.id }))}>
+              {who(owner)}: {t("I've picked it up")}
             </button>
           )}
           {b.status === 'in_transit' && (
             <button className="btn good" disabled={busy}
-              onClick={() => act(() => api.deliver(b.id, { volunteerId: owner, requestId: newRequestId() }), 'Delivered. Thank you!')}>
-              {who(owner)}: Delivered
+              onClick={() => act(() => api.deliver(b.id, { volunteerId: owner, requestId: newRequestId() }), t('Delivered. Thank you!'))}>
+              {who(owner)}: {t('Delivered')}
             </button>
           )}
-          {msg && <div className="notice info">{msg}</div>}
+          <div role="status">{msg && <div className="notice info">{msg}</div>}</div>
         </div>
       )}
     </div>

@@ -1,0 +1,20 @@
+{
+  "demo": {
+    "about": "One cell, no sign-in, no standby: the cheapest way to show everything",
+    "cells": [{ "id": "jh-1", "region": "ap-south-1", "tenants": ["ranchi", "dhanbad"] }],
+    "standby": false, "edge": false,
+    "parameters": { "Stage": "demo", "AuthMode": "demo" }
+  },
+  "staging": {
+    "about": "Like production but smaller. Game days (Chaos) happen here",
+    "cells": [{ "id": "stg-1", "region": "ap-south-1", "standbyRegion": "ap-south-2", "tenants": ["ranchi", "dhanbad"] }],
+    "standby": true, "edge": true,
+    "parameters": { "Stage": "staging", "AuthMode": "cognito" }
+  },
+  "prod": {
+    "about": "One cell per city group, from cells.json, each with a standby region",
+    "cells": "cells.json",
+    "standby": true, "edge": true,
+    "parameters": { "Stage": "prod", "AuthMode": "cognito" }
+  }
+}

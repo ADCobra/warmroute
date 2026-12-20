@@ -33,6 +33,32 @@ function num(token: string | undefined): number | undefined {
   return WORDS[t];
 }
 
+/**
+ * 'high' when the rules accounted for every number in the message, so no model is needed. Any number
+ * they could not place, or a word that changes the meaning ("nahi", "not"), makes it 'low'.
+ */
+export function confidence(text: string): 'high' | 'low' {
+  const tokens = text.toLowerCase().split(/[\s,.;:!?()\-–]+/).filter(Boolean);
+  if (tokens.some(t => /^(nahi|nahin|not|no|except|minus|chhod|sorry|galat|wrong|instead|aur|more|extra|plus|less|kam|zyada|नहीं|और|ज़्यादा|कम)$/.test(t))) return 'low';
+  const used = new Set<number>();
+  const seen = new Set<string>();
+  for (const [i, tok] of tokens.entries()) {
+    for (const [key, re] of Object.entries(KEYS)) {
+      if (!re.test(tok)) continue;
+      if (seen.has(key)) return 'low'; // the same group twice, such as "men" and "women"
+      const at = num(tokens[i - 1]) !== undefined ? i - 1 : num(tokens[i + 1]) !== undefined ? i + 1 : -1;
+      if (at < 0 || used.has(at)) return 'low';
+      seen.add(key);
+      used.add(at);
+    }
+  }
+  const numbers = tokens.filter((t, i) => num(t) !== undefined && !used.has(i)).length;
+  if (numbers || !seen.size) return 'low';
+  // "30 adults, 45 total" leaves something unsaid.
+  if (seen.has('adults') && seen.has('total')) return 'low';
+  return 'high';
+}
+
 export function readCheckin(text: string, current: Pick<Shelter, 'people' | 'kind'>) {
   const tokens = text.toLowerCase().split(/[\s,.;:!?()\-–]+/).filter(Boolean);
   const found: Partial<Record<keyof typeof KEYS, number>> = {};

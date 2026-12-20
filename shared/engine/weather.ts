@@ -1,7 +1,8 @@
 import type { Forecast } from '../contract';
 
-export async function weather(now: string, get = fetch): Promise<Forecast> {
-  const url = 'https://api.open-meteo.com/v1/forecast?latitude=23.3441&longitude=85.3096' +
+/** Tonight's minimum at one place (Ranchi unless told otherwise), from Open-Meteo. */
+export async function weather(now: string, get = fetch, near = { lat: 23.3441, lng: 85.3096 }): Promise<Forecast> {
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${near.lat}&longitude=${near.lng}` +
     '&daily=temperature_2m_min&timezone=Asia%2FKolkata&forecast_days=1';
   try {
     const res = await get(url, { signal: AbortSignal.timeout(2500) });
@@ -12,7 +13,7 @@ export async function weather(now: string, get = fetch): Promise<Forecast> {
       return { minTempC: min, source: 'open-meteo', fetchedAt: now };
     }
   } catch {
-    console.warn('Ranchi forecast unavailable, using fallback');
+    console.warn('Forecast unavailable, using fallback');
   }
   return { minTempC: 8, source: 'fallback', fetchedAt: now };
 }

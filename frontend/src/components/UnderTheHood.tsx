@@ -1,24 +1,31 @@
 import { useEffect, useState } from 'react';
-import { backendLabel, getTraces, onTrace, usingMock } from '../api';
+import { backendLabel, getTraces, localServer, onTrace, usingMock } from '../api';
+import { useT } from '../i18n';
 import { sandbox } from '../sandbox';
 
 /** Shows what AWS did for each request: Lambda time, DynamoDB conditional writes, retries. */
 export function UnderTheHood({ onClose }: { onClose: () => void }) {
+  const { t: tr } = useT();
+  const where = usingMock ? tr('engine') : localServer ? tr('local server') : 'Lambda';
   const [, bump] = useState(0);
   useEffect(() => onTrace(() => bump((n) => n + 1)), []);
   const traces = getTraces();
   return (
-    <aside className="hood" aria-label="Under the hood">
+    <aside className="hood" aria-label={tr('Under the hood')}>
       <div className="row between">
-        <h2>Under the hood</h2>
-        <button className="x" aria-label="Close" onClick={onClose}>
+        <h2>{tr('Under the hood')}</h2>
+        <button className="x" aria-label={tr('Close')} onClick={onClose}>
           ×
         </button>
       </div>
       <div className="hood-chain">
         {usingMock ? (
           <>
-            <span>Browser</span>→<span>Same engine as Lambda</span>→<span>localStorage</span>
+            <span>{tr('Browser')}</span>→<span>{tr('Same engine as Lambda')}</span>→<span>localStorage</span>
+          </>
+        ) : localServer ? (
+          <>
+            <span>{tr('Browser')}</span>→<span>{tr('Local server, same code as Lambda')}</span>→<span>{tr('In-memory table')}</span>
           </>
         ) : (
           <>
@@ -28,13 +35,12 @@ export function UnderTheHood({ onClose }: { onClose: () => void }) {
         )}
       </div>
       <div className="muted small">
-        Backend: {backendLabel} · your private demo: <code>{sandbox}</code>
+        {tr('Backend')}: {tr(backendLabel)} · {tr('your private demo')}: <code>{sandbox}</code>
       </div>
       <p className="muted small">
-        Every change is one DynamoDB transaction with a condition on the demo's revision and, for claims, on the bundle's
-        version and expiry. If someone else wrote first, DynamoDB rejects the write and the Lambda re-reads and retries.
+        {tr('Each change is written only if nobody else wrote first. If they did, the write is refused, the data is read again and the change is retried. On AWS that check is a DynamoDB conditional transaction.')}
       </p>
-      {traces.length === 0 && <div className="muted small">Do something (claim a bundle, record a donation) to see the calls.</div>}
+      {traces.length === 0 && <div className="muted small">{tr('Do something (claim a bundle, record a donation) to see the calls.')}</div>}
       <ol className="traces">
         {traces.map((t, i) => (
           <li key={t.at + '-' + i} className={t.status >= 400 ? 'err' : ''}>
@@ -46,12 +52,12 @@ export function UnderTheHood({ onClose }: { onClose: () => void }) {
             </div>
             <div className="small">{t.outcome}</div>
             <div className="muted small">
-              {t.ms} ms round trip{t.serverMs !== undefined ? ` · ${t.serverMs} ms in ${usingMock ? 'engine' : 'Lambda'}` : ''}
+              {tr('{n} ms round trip', { n: t.ms })}{t.serverMs !== undefined ? ` · ${tr('{n} ms in {where}', { n: t.serverMs, where })}` : ''}
               {t.store ? ` · ${t.store}` : ''}
-              {t.attempts ? ` · ${t.attempts} attempt${t.attempts === 1 ? '' : 's'}` : ''}
-              {t.conflicts ? ` · ${t.conflicts} condition check${t.conflicts === 1 ? '' : 's'} failed` : ''}
+              {t.attempts ? ` · ${tr('attempts: {n}', { n: t.attempts })}` : ''}
+              {t.conflicts ? ` · ${tr('refused writes: {n}', { n: t.conflicts })}` : ''}
             </div>
-            {t.requestId && <div className="muted tiny">request {t.requestId}</div>}
+            {t.requestId && <div className="muted tiny">{tr('request')} {t.requestId}</div>}
           </li>
         ))}
       </ol>

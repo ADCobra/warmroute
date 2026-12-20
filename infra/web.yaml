@@ -1,0 +1,84 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: The WarmRoute web app for all cells, its map key and the account's budget. Separate from the cells because a standby region may not offer these services.
+Parameters:
+  AlertEmail: {Type: String, Default: ''}
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 0
+    Description: Email AlertEmail at 50%, 80% and 100% of this monthly AWS bill for the whole account (0 = no budget)
+Conditions:
+  HasBudget: !And [!Not [!Equals [!Ref AlertEmail, '']], !Not [!Equals [!Ref MonthlyBudgetUsd, 0]]]
+Resources:
+  # --- Hosting: AWS Amplify serves the built frontend (deploy.sh uploads frontend/dist as a zip). ---
+  WebApp:
+    Type: AWS::Amplify::App
+    Properties:
+      Name: !Sub '${AWS::StackName}-web'
+      Platform: WEB
+      CustomRules:
+        - {Source: '/<*>', Target: /index.html, Status: '404-200'}
+      CustomHeaders: |
+        customHeaders:
+          - pattern: '**'
+            headers:
+              - key: Strict-Transport-Security
+                value: max-age=31536000; includeSubDomains
+              - key: X-Content-Type-Options
+                value: nosniff
+              - key: Referrer-Policy
+                value: strict-origin-when-cross-origin
+              - key: X-Frame-Options
+                value: DENY
+          # Built files have a hash in their name, so a phone never downloads the same one twice.
+          - pattern: '/assets/**'
+            headers:
+              - key: Cache-Control
+                value: public, max-age=31536000, immutable
+          - pattern: '/index.html'
+            headers:
+              - key: Cache-Control
+                value: no-cache
+          - pattern: '/sw.js'
+            headers:
+              - key: Cache-Control
+                value: no-cache
+  # Browser key for Amazon Location maps (3D buildings and terrain), limited to map reads from the web app.
+  MapsKey:
+    Type: AWS::Location::APIKey
+    Properties:
+      KeyName: !Sub '${AWS::StackName}-maps'
+      Description: WarmRoute web app basemap (Standard style with Buildings3D and Terrain3D)
+      NoExpiry: true
+      Restrictions:
+        AllowActions: ['geo-maps:GetStaticMap', 'geo-maps:GetTile']
+        AllowResources: [!Sub 'arn:${AWS::Partition}:geo-maps:${AWS::Region}::provider/default']
+        AllowReferers: [!Sub 'https://main.${WebApp.DefaultDomain}/*', 'http://localhost:5173/*']
+  WebBranch:
+    Type: AWS::Amplify::Branch
+    Properties:
+      AppId: !GetAtt WebApp.AppId
+      BranchName: main
+      Stage: PRODUCTION
+  Budget:
+    Type: AWS::Budgets::Budget
+    Condition: HasBudget
+    Properties:
+      Budget:
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: {Amount: !Ref MonthlyBudgetUsd, Unit: USD}
+      NotificationsWithSubscribers:
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+        - Notification: {NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+Outputs:
+  AmplifyAppId:
+    Value: !GetAtt WebApp.AppId
+  MapsKeyName:
+    Description: 'aws location describe-key --key-name <this> gives VITE_LOCATION_API_KEY'
+    Value: !Ref MapsKey
+  WebUrl:
+    Value: !Sub 'https://main.${WebApp.DefaultDomain}'

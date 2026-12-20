@@ -57,7 +57,7 @@ The scheduled sweep looks after the shared `live` item; sandboxes release
 expired claims the next time they are read.
 
 `POST /shelters/{id}/checkin` sends the caretaker's text to Claude on Amazon
-Bedrock (`bedrock-mantle`, model from `BEDROCK_MODEL_ID`) with a JSON schema,
+Bedrock (`bedrock-runtime`, model from `BEDROCK_MODEL_ID`) with a JSON schema,
 and returns a proposal only. Nothing changes until `/headcount` is called. If
 Bedrock fails, times out or is not enabled, the keyword reader in
 `shared/engine/checkin.ts` answers instead.

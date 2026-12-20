@@ -1,11 +1,16 @@
 import { useState } from 'react';
 import { ClaimConflictError, type State } from '../../../shared/contract';
 import { api, backendLabel, newRequestId } from '../api';
+import { friendly } from '../errors';
+import { useT } from '../i18n';
 import { VolunteerPhone, type PhoneNotice } from '../components/VolunteerPhone';
 
 /** Demo screen: two volunteers tap Claim on the same bundle at the same moment. */
 export function RaceView({ state }: { state: State }) {
-  const [left, right] = [state.volunteers[0], state.volunteers[1]];
+  const { t } = useT();
+  const [failed, setFailed] = useState<string | null>(null);
+  const people = state.volunteers.filter((v) => !v.left);
+  const [left, right] = people;
   const [notices, setNotices] = useState<Record<string, PhoneNotice | null>>({});
   const [running, setRunning] = useState(false);
   const [stress, setStress] = useState<{ ok: number; rejected: number; errors: number; ms: number; bundle: string; winner: string } | null>(null);
@@ -16,23 +21,23 @@ export function RaceView({ state }: { state: State }) {
     if (!target || !left || !right) return;
     setRunning(true);
     setNotices({});
-    const people = [left, right];
+    const two = [left, right];
     const results = await Promise.allSettled(
-      people.map((v) => api.claim(target.id, { volunteerId: v.id, requestId: newRequestId() })),
+      two.map((v) => api.claim(target.id, { volunteerId: v.id, requestId: newRequestId() })),
     );
     const next: Record<string, PhoneNotice> = {};
     results.forEach((r, i) => {
-      const v = people[i];
+      const v = two[i];
       if (r.status === 'fulfilled') {
-        next[v.id] = { tone: 'good', text: `${v.name} got ${target.id}. Pick it up within 15 minutes.` };
+        next[v.id] = { tone: 'good', text: t('{name} got {id}. Pick it up within 15 minutes.', { name: v.name, id: target.id }) };
       } else if (r.reason instanceof ClaimConflictError) {
         next[v.id] = {
           tone: 'bad',
-          text: `Too late: ${target.id} was claimed a moment earlier. No double claim.`,
+          text: t('Too late: {id} was claimed a moment earlier. No double claim.', { id: target.id }),
           alternativeBundleId: r.reason.conflict.alternativeBundleId,
         };
       } else {
-        next[v.id] = { tone: 'bad', text: String(r.reason) };
+        next[v.id] = { tone: 'bad', text: t(friendly(r.reason)) };
       }
     });
     setNotices(next);
@@ -48,11 +53,13 @@ export function RaceView({ state }: { state: State }) {
     const t0 = performance.now();
     const results = await Promise.allSettled(
       Array.from({ length: 100 }, (_, i) =>
-        api.claim(target.id, { volunteerId: state.volunteers[i % state.volunteers.length].id, requestId: newRequestId() }),
+        api.claim(target.id, { volunteerId: people[i % people.length].id, requestId: newRequestId() }),
       ),
     );
     const ms = Math.round(performance.now() - t0);
     const ok = results.filter((r) => r.status === 'fulfilled');
+    const other = results.find((r): r is PromiseRejectedResult => r.status === 'rejected' && !(r.reason instanceof ClaimConflictError));
+    setFailed(other ? friendly(other.reason) : null);
     const duplicates = results.filter((r) => r.status === 'rejected' && r.reason instanceof ClaimConflictError).length;
     const winner = ok[0]?.status === 'fulfilled' ? ok[0].value.volunteerId : undefined;
     setStress({
@@ -74,37 +81,38 @@ export function RaceView({ state }: { state: State }) {
     <div className="race">
       <div className="race-head">
         <div>
-          <h1>Two volunteers, one bundle</h1>
+          <h1>{t('Two volunteers, one bundle')}</h1>
           <p className="muted">
-            Both tap Claim at the same moment. Exactly one wins; the other is offered the next-closest bundle.
-            Backend: <b>{backendLabel}</b>.
+            {t('Both tap Claim at the same moment. Exactly one wins; the other is offered the next-closest bundle.')}{' '}
+            {t('Backend')}: <b>{t(backendLabel)}</b>.
           </p>
         </div>
         <div className="race-actions">
           <button className="btn big" disabled={running || !target} onClick={bothTap}>
-            {target ? `Both tap Claim on ${target.id}` : 'No open bundles'}
+            {target ? t('Both tap Claim on {id}', { id: target.id }) : t('No open bundles')}
           </button>
           <button className="btn ghost" disabled={running || !target} onClick={hundred}>
-            Fire 100 claims at once
+            {t('Fire 100 claims at once')}
           </button>
-          <button className="btn ghost" disabled={running} onClick={() => api.resetDemo()}>
-            Reset demo
+          <button className="btn ghost" disabled={running} onClick={() => api.resetDemo().then(() => setFailed(null), (e) => setFailed(friendly(e)))}>
+            {t('Reset demo data')}
           </button>
         </div>
       </div>
 
+      {failed && <div className="alert" role="alert">{t(failed)}</div>}
       {stress && (
         <div className="stress">
           <div className="stress-num good">{stress.ok}</div>
           <div>
-            claim succeeded ({stress.winner})
-            <div className="muted small">on bundle {stress.bundle}, then released for the demo</div>
+            {t('claim succeeded ({name})', { name: stress.winner })}
+            <div className="muted small">{t('on bundle {id}, then released for the demo', { id: stress.bundle })}</div>
           </div>
           <div className="stress-num bad">{stress.rejected}</div>
           <div>
-            rejected as duplicates
+            {t('rejected as duplicates')}
             <div className="muted small">
-              100 requests in {stress.ms} ms{stress.errors ? ` · ${stress.errors} other errors` : ''}
+              {t('100 requests in {ms} ms', { ms: stress.ms })}{stress.errors ? ` · ${t('{n} other errors', { n: stress.errors })}` : ''}
             </div>
           </div>
         </div>

@@ -1,3 +1,4 @@
+import { optimise } from './optimise';
 import { ITEMS, perPersonFor, type Bundle, type State, type Shelter, type CollectionPoint, type Item, type ShelterStatus } from '../contract';
 
 /** Straight-line distance in km. */
@@ -12,7 +13,7 @@ export function totalPeople(s: Pick<Shelter, 'people'>) {
   return s.people.adults + s.people.children + s.people.elderly;
 }
 
-function priority(s: Shelter) {
+export function priority(s: Shelter) {
   const { children, elderly } = s.people;
   return (children + elderly) / (totalPeople(s) || 1) + (s.kind === 'outdoor' ? 0.25 : 0);
 }
@@ -41,7 +42,7 @@ const frac = (r: Row, extra = 0) => r.status.need === 0 ? Infinity : (r.status.c
  * (2) it is not yet claimed and another shelter is short by a clear margin.
  * Bundles on the way or delivered never move.
  */
-export function allocate(input: Input, stable = false) {
+export function greedyAllocate(input: Input, stable = false) {
   const bundles: Bundle[] = input.bundles.map(b => ({ ...b }));
   const allocations: State['allocations'] = [];
   const statuses: State['statuses'] = [];
@@ -157,4 +158,15 @@ export function allocate(input: Input, stable = false) {
     }
   }
   return { bundles, statuses, allocations };
+}
+
+export type Plan = ReturnType<typeof greedyAllocate> & { planner?: import('../contract').PlannerInfo };
+
+/**
+ * Plan every undelivered bundle. Runs the greedy rules above and a min-cost-flow optimiser
+ * (optimise.ts) on the same input, scores both with one objective, and keeps the optimiser's
+ * plan only when it is strictly better and never less fair. See docs/optimiser.md.
+ */
+export function allocate(input: Input, stable = false, version: import('../contract').OptimiserVersion = 'v1'): Plan {
+  return optimise(input, greedyAllocate(input, stable), stable, version);
 }
