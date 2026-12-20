@@ -8,6 +8,7 @@ import { SCENES, FACTS, GAP, FPS } from './script.mjs';
 
 export function voice(WORK, name = process.env.VOICE || 'Tara (English (India))') {
   mkdirSync(join(WORK, 'voice'), { recursive: true });
+  const gap = process.env.OWN_VOICE ? GAP - .1 : GAP; // a recorded line keeps a little air of its own
   let at = 0;
   const fill = (t) => t.replace(/\{(\w+)\}/g, (_, k) => FACTS[k]);
   const scenes = SCENES.map((s) => {
@@ -15,17 +16,18 @@ export function voice(WORK, name = process.env.VOICE || 'Tara (English (India))'
     const lines = s.lines.map((l) => {
       const cap = fill(l.cap), say = fill(l.say ?? l.cap).replace(/’/g, "'");
       const file = join(WORK, 'voice', createHash('sha1').update(name + say).digest('hex').slice(0, 12) + '.wav');
-      if (!existsSync(file)) {
+      const own = join(import.meta.dirname, 'own', `${s.id}-${s.lines.indexOf(l) + 1}.wav`); // your own voice, cut by own.mjs
+      if (process.env.OWN_VOICE) { if (!existsSync(own)) throw new Error('No recording of: ' + cap); } else if (!existsSync(file)) {
         execFileSync('say', ['-v', name, '-o', file + '.aiff', say]);
         // Trim the silence the voice adds at both ends, so the gaps are ours.
         execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', file + '.aiff', '-af', 'silenceremove=start_periods=1:start_threshold=-50dB,areverse,silenceremove=start_periods=1:start_threshold=-50dB,areverse,aresample=48000', '-ac', '1', file]);
       }
-      const dur = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file]).toString());
-      const line = { cap, file, start: t, end: t + dur };
-      t += dur + GAP;
+      const dur = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', process.env.OWN_VOICE ? own : file]).toString());
+      const line = { cap, file: process.env.OWN_VOICE ? own : file, start: t, end: t + dur };
+      t += dur + gap;
       return line;
     });
-    const duration = Math.ceil((t - GAP + s.tail) * FPS) / FPS;
+    const duration = Math.ceil((t - gap + s.tail) * FPS) / FPS;
     const scene = { id: s.id, chapter: s.chapter, at, duration, lines };
     at += duration;
     return scene;

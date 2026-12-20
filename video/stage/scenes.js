@@ -80,7 +80,7 @@ export default (S) => {
         await v.find('.plan button.section-title'); v.q('.plan button.section-title').click(); v.css('.plan > button.section-title{display:none!important}'); await wait(.3);
       },
       async play() {
-        const { v, m } = this; note('Real app, sample data');
+        const { v, m } = this; note('The live site, with sample data');
         await enter(v); const b0 = m.getBearing(), z0 = m.getZoom();
         tween(5.4, (k) => m.jumpTo({ bearing: b0 + 26 * k, zoom: z0 + .35 * k }), ease.io);
         await line(0, .2); await v.to({ s: 1.72, x: -70, y: -190 }, 2.2);
@@ -120,6 +120,7 @@ export default (S) => {
         await at(P.lines[1].start + 1.5); const l = badge(lost, 'Next one', '#ffc48a'); ring(lost, '.notice', 5); sfx('pop');
         // The hundred: really fired in the app, and the squares show the app's own count.
         r.q('button :: Fire 100').click();
+        note('Our own test, against the live API', 6);
         await line(2, -.45); unring(); for (const v of [a, b]) tween(.35, (k) => { v.node.style.opacity = 1 - k; }); for (const n of [n1, n2, w, l]) hide(n, .3); await wait(.4);
         const grid = el('<div class="abs" style="left:250px;top:170px;width:680px;display:grid;grid-template-columns:repeat(10,56px);gap:13px"></div>'); const cells = Array.from({ length: 100 }, () => el('<div style="width:56px;height:56px;border-radius:12px;background:#8fb1ea;scale:0"></div>', grid));
         sfx('whoosh', .7); await tween(.9, (k) => cells.forEach((c, i) => { c.style.scale = Math.max(0, Math.min(1, k * 2 - ((i % 10) + Math.floor(i / 10)) / 18)); }), ease.lin);
@@ -193,9 +194,9 @@ export default (S) => {
         await v.type('.asker textarea', 'Kokar mein kitne kambal chahiye?', .2); v.q('.asker form button').click(); await v.find('.asker-source'); v.q('.asker button :: Clear').click(); await wait(.4);
       },
       async play() {
-        const { v } = this; await enter(v, v.aim('.asker', 1.42, 960, 500));
+        const { v } = this; await enter(v, v.aim('.asker', 1.42, 960, 500)); note('Claude preview, run on our own computer', 8.5);
         await line(0, -.35); await v.type('.asker textarea', 'Kokar mein kitne kambal chahiye?', .95); await v.tap('.asker form button', { move: .25 });
-        await v.find('.asker-source'); sfx('pop'); ring(v, '.asker-log > div.asker-msg', 5); note('Local run: built-in rules stand in for Claude', 5.5);
+        await v.find('.asker-source'); sfx('pop'); ring(v, '.asker-log > div.asker-msg', 5); if (window.__PREVIEW && !/Claude/.test(v.text('.asker-source'))) throw new Error('Claude’s answer failed the app’s checks: record it again');
         await line(1, -.5); unring(); v.q('.asker .x').click(); await v.to(v.aim({ left: 310, top: 190, width: 820, height: 420 }, 1.38, 985, 515), .6);
         await v.tap('button :: Draft tonight', { move: .4 }); await v.find('.plan-headline'); sfx('whoosh', .5); 
         await until(() => /[ऀ-ॿ]/.test(v.text('.night-plan')), 'Hindi plan'); v.to(v.aim('.night-plan', Math.min(1.38, 720 / v.rect('.night-plan').height), 985, 535), .8);
@@ -226,7 +227,7 @@ export default (S) => {
         skipTour(); const v = this.v = new View('win', 1440, 860); await v.open('routes', APP); const st = await v.find('.stat'); const n = [...v.doc.querySelectorAll('.stat b')].map((b) => Math.round(parseFloat(b.textContent)));
         if (String(n[0]) !== FACTS.km || String(n[1]) !== FACTS.alone) throw new Error(`The app shows ${n[0]} and ${n[1]} km; put these in script.mjs`);
         // A second copy of the demo with a short night behind it, all done through the app's own buttons.
-        const r = this.r = new View('win', 1440, 860); await r.open('coordinator', APP, 'rewind'); await until(() => /Evening forecast check/.test(r.text()), 'the 7 PM forecast check'); await wait(.5); await quick(r, 'button :: Cold snap');
+        const r = this.r = new View('win', 1440, 860); await r.open('coordinator', APP, 'rewind'); if (!window.__LIVE) await until(() => /Evening forecast check/.test(r.text()), 'the 7 PM forecast check'); await wait(.5); await quick(r, 'button :: Cold snap');
         for (const who of ['sana', 'riya', 'aman', 'kabir']) { r.win.location.hash = '#/volunteer/vol-' + who; await wait(.6); await quick(r, '.pickup button'); await quick(r, "button :: I've picked it up"); if (who !== 'kabir') await quick(r, 'button.good :: Delivered'); }
         r.win.location.hash = '#/rewind'; await wait(1); this.m = await r.mapReady();
       },
@@ -259,13 +260,13 @@ export default (S) => {
         node('phones', 70, 400, 270, 'phone', '#34507f', 'Phones', 'volunteers, shelters');
         node('amplify', 430, 250, 300, 'amplify', C.net, 'AWS Amplify', 'hosts the web app');
         node('gw', 430, 400, 300, 'gw', C.net, 'API Gateway', 'HTTP + WebSocket');
-        node('cog', 430, 550, 300, 'key', C.sec, 'Cognito + WAF', 'roles, sign-in');
+        node('cog', 430, 550, 300, 'key', C.sec, 'Cognito', 'sign-in, off in the demo');
         node('eb', 830, 170, 330, 'clock', C.app, 'EventBridge', '4, 7 and 10 PM forecast');
         node('fn', 830, 400, 330, 'lambda', C.run, 'Lambda', 'the planning engine');
         node('db', 1290, 400, 330, 'db', C.data, 'DynamoDB', 'one item per bundle');
         node('st', 1290, 170, 350, 'stream', C.data, 'DynamoDB Streams', 'every change');
         node('opt', 1540, 285, 300, 'lambda', C.run, 'Optimiser', 'min-cost flow');
-        node('ai', 560, 720, 340, 'ai', C.ai, 'Amazon Bedrock', 'Claude reads and drafts');
+        node('ai', 560, 720, 340, 'ai', C.ai, 'Amazon Bedrock', 'Claude · answers and drafts');
         node('sns', 950, 720, 290, 'bell', C.app, 'Amazon SNS', 'low-stock alerts');
         node('loc', 1290, 720, 330, 'pin', C.loc, 'Location Service', 'roads and ETAs');
         node('mon', 1290, 560, 365, 'chart', C.mon, 'CloudWatch + X-Ray', 'logs, alarms, traces');
@@ -274,7 +275,7 @@ export default (S) => {
         const draw = async (d, n = 3, c) => { const w = line2(d); await tween(.45, (k) => { w.p.style.strokeDashoffset = w.L * (1 - k); }); pulse(w, n, c); return w; };
         let lit = []; const pop = (...ids) => { for (const o of lit) o.style.outline = 'none'; lit = ids.map((i) => N[i].n); sfx('pop', .5); ids.forEach((i, k) => { const n = N[i].n; wait(k * .12).then(() => { if (n.style.opacity !== '1') show(n, .4, 24, ease.back); }); n.style.outline = '5px solid #f08c2e'; n.style.outlineOffset = '5px'; }); };
         const dim = () => { for (const o of lit) o.style.outline = 'none'; };
-        note('As defined in infra/template.yaml', 8);
+        note('Deployed in Mumbai, ap-south-1', 8);
         await line(0); pop('phones');
         await line(1, -.05); pop('amplify'); draw('M205 400 V296 H430');
         const api = P.lines[1]; await at(api.start + 1.75); pop('gw'); const w1 = await draw('M340 446 H430'); await at(api.start + 2.85); pop('fn'); const w2 = await draw('M730 446 H830', 4); show(N.cog.n, .4); const c = line2('M580 492 V550'); tween(.4, (k) => { c.p.style.strokeDashoffset = c.L * (1 - k); });
@@ -285,8 +286,51 @@ export default (S) => {
         await line(4, -.05); pop('eb'); await draw('M995 262 V400', 3);
         await line(5, -.05); pop('ai'); await draw('M900 492 V672 H730 V720', 4, '#7fe9d6');
         await line(6, -.05); pop('sns'); await draw('M995 492 V660 H1095 V720', 3); await at(P.lines[6].start + 1.75); pop('loc'); await draw('M1090 492 V640 H1250 V766 H1290', 3);
-        await line(7, -.05); pop('mon'); draw('M1160 470 H1225 V606 H1290', 3); const all = el(`<div class="box" style="left:70px;top:720px;width:430px;padding:18px 26px;background:#0f1a33;color:#fff;border:2px solid #5f86cf;opacity:0"><span class="display" style="font-size:56px;color:#ffb066">${FACTS.resources}</span><span style="font-size:26px;font-weight:600;margin-left:16px">AWS resources,<br>one template</span></div>`); all.style.display = 'flex'; all.style.alignItems = 'center'; show(all, .5); pulse(w1, 5); pulse(w2, 5); pulse(w3, 5); pulse(ws, 3, '#8fd0ff');
+        await line(7, -.05); pop('mon'); draw('M1160 470 H1225 V606 H1290', 3); const all = el(`<div class="box" style="left:70px;top:720px;width:430px;padding:18px 26px;background:#0f1a33;color:#fff;border:2px solid #5f86cf;opacity:0"><span class="display" style="font-size:56px;color:#ffb066">${FACTS.resources}</span><span style="font-size:26px;font-weight:600;margin-left:16px">AWS resources,<br>running now</span></div>`); all.style.display = 'flex'; all.style.alignItems = 'center'; show(all, .5); pulse(w1, 5); pulse(w2, 5); pulse(w3, 5); pulse(ws, 3, '#8fd0ff');
         await at(P.duration - .9); dim(); await leave(set);
+      },
+    },
+
+    /* ---------- Real data from the account (video/awsdata.sh collects it) ---------- */
+    live: {
+      async prep() {
+        const get = async (f) => (await fetch('/work/' + f)).json();
+        const it = (await get('item.json'))[0], v = (x) => Object.values(x)[0], d = it.data.M;
+        this.item = [['pk', v(it.pk)], ['sk', v(it.sk)], ['status', v(d.status)], ['volunteerId', v(d.volunteerId)], ['item', `${v(d.quantity)} ${v(d.item)}s`], ['shelterId', v(d.shelterId)], ['claimExpiresAt', v(d.claimExpiresAt)], ['rev', v(it.rev)]];
+        this.rule = (await get('rules.json')).find(([n]) => /EveningForecast-/.test(n)); this.alarms = await get('alarms.json');
+        if (this.item[2][1] !== 'claimed' || this.rule[1] !== 'cron(30 10,13,16 * 11,12,1,2 ? *)' || this.rule[2] !== 'ENABLED' || !this.alarms.some((a) => a[1] === 'ALARM')) throw new Error('The account does not match what the voice says');
+        this.img = new Image(); this.img.src = '/work/calls.png'; await this.img.decode();
+      },
+      async play() {
+        const card = (x, y, w, h, t) => el(`<div class="box" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;padding:26px 32px;opacity:0"><div class="mono" style="font-size:20px;color:#43567a;margin-bottom:14px">${t}</div></div>`);
+        note('Read from the account with the AWS CLI', 9);
+        const region = el('<div class="abs display" style="left:0;width:1920px;top:350px;text-align:center;font-size:120px;opacity:0">Mumbai<div class="mono" style="font-size:34px;color:#ffc48a;margin-top:26px">ap-south-1 · stack warmroute-demo</div></div>'); sfx('whoosh', .5); show(region, .5);
+        await line(1, -.35); await hide(region, .28);
+        const db = el(`<div class="code" style="left:90px;top:120px;width:850px;height:760px;font-size:29px;line-height:1.5;white-space:normal;opacity:0"><div class="mono" style="font-size:20px;color:#8ea6d4;margin-bottom:18px">DynamoDB · one claimed bundle</div>${this.item.map(([k, x]) => `<div class="r" data-k="${k}" style="padding:7px 14px;margin-bottom:5px;border-radius:10px"><span style="color:#8fd0ff">${k}</span><br><span style="color:#ffc48a;word-break:break-all">${x}</span></div>`).join('')}</div>`);
+        db.querySelectorAll('.r').forEach((r) => { r.querySelector('br').replaceWith(' : '); }); sfx('pop'); show(db, .45);
+        await line(1, .9); for (const k of ['status', 'volunteerId']) { const r = db.querySelector(`[data-k=${k}]`); r.style.background = 'rgba(240,140,46,.34)'; } sfx('tap');
+        await line(2, -.1); const ev = card(980, 120, 850, 150, 'EventBridge · evening forecast'); el(`<div style="display:flex;justify-content:space-between;font:700 25px 'JB Mono'"><span>4, 7 and 10 PM, Nov to Feb</span><span style="color:#14734a">● ${this.rule[2]}</span></div>`, ev); sfx('pop', .6); show(ev, .4);
+        await line(2, 3.6); const al = card(980, 290, 850, 150, 'CloudWatch · alarms'); el(`<div style="display:flex;align-items:center;gap:9px">${this.alarms.map((a) => a[1] === 'ALARM').sort((a, b) => b - a).map((on) => `<i style="width:40px;height:40px;border-radius:10px;background:${on ? '#d8574c' : '#2fb37a'};display:grid;place-items:center;color:#fff;font-style:normal;font-weight:800">${on ? '!' : '✓'}</i>`).join('')}<b style="font-size:27px;margin-left:14px;color:#b3261e">${this.alarms.filter((a) => a[1] === 'ALARM').length} went off</b></div>`, al); sfx('pop', .6); show(al, .4);
+        await line(2, 1.6); const g = card(980, 460, 850, 420, 'CloudWatch · the claims function'); this.img.style.cssText = 'display:block;width:786px;height:340px;object-fit:contain'; g.append(this.img); sfx('chime', .6); show(g, .4);
+        await leave(set);
+      },
+    },
+
+    /* ---------- What is in it, and how real each part is. Keep in step with docs/FEATURES.md ---------- */
+    features: {
+      async play() {
+        const panel = (x, y, w, h, c, t, items, cols = 1, size = 27) => { const n = el(`<div class="box" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;padding:22px 28px;border-top:10px solid ${c};opacity:0"><div class="display" style="font-size:34px;margin-bottom:14px">${t}</div><div style="display:grid;grid-template-columns:repeat(${cols},1fr);gap:${cols > 1 ? 25 : 7}px 22px">${items.map((i) => `<div class="f" style="font-size:${size}px;font-weight:600;line-height:1.22;display:flex;gap:13px;opacity:0"><i style="flex:none;width:16px;height:16px;border-radius:50%;background:${c};margin-top:${Math.round(size * .3)}px"></i><span>${i}</span></div>`).join('')}</div></div>`); return { n, f: [...n.querySelectorAll('.f')] }; };
+        const fill = (p, s) => { show(p.n, .4); p.f.forEach((f, i) => wait(.15 + i * s / p.f.length).then(() => show(f, .3, 12))); };
+        const G = panel(80, 96, 1010, 800, '#2fb37a', 'Live on AWS', ['Atomic claims, 100-way race', 'Safe retries: idempotency keys', 'Event journal, rewind any moment', 'CQRS: DynamoDB stream to phones', 'WebSocket live updates', 'Background planner: min-cost flow', 'Message queues + dead letters', 'Each city’s data locked by IAM', 'Private messages sealed with KMS', 'Feature flags in AppConfig', 'SLO burn-rate alarms', 'Tracing, and cost per request', 'Multi-stop delivery routes', 'Offline sync', 'Admin work kept apart from claims', 'Whole stack as code'], 2, 30);
+        const B = panel(1120, 96, 720, 282, '#3b82f6', 'On our computer', ['Claim rule checked by a model checker', '400 random nights, property-tested', 'Faults injected on purpose', 'Load test · typed API client'], 1, 26);
+        const O = panel(1120, 398, 720, 322, '#f08c2e', 'Built into the code', ['Claude on Bedrock', 'Parquet data lake', 'Canary deploys', 'Second region with failover', 'Sign-in and firewall'], 1, 26);
+        const X = panel(1120, 740, 720, 156, '#8a94a8', 'Simulated', ['WhatsApp and phone lines · past nights’ data'], 1, 26);
+        await line(0, .1); sfx('whoosh', .5); for (const p of [G, B, O, X]) { show(p.n, .5); await wait(.1); }
+        await line(0, 1.3); G.f.forEach((f, i) => wait(i * .2).then(() => { if (i % 4 === 0) sfx('pop', .35); show(f, .3, 12); }));
+        await line(1, 2.3); B.f.forEach((f, i) => wait(i * .25).then(() => { sfx('pop', .4); show(f, .3, 12); }));
+        await line(2); O.f.forEach((f, i) => wait(i * .25).then(() => { sfx('pop', .4); show(f, .3, 12); }));
+        await line(3); X.f.forEach((f) => { sfx('pop', .5); show(f, .3, 12); });
+        await leave(set);
       },
     },
 

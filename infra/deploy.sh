@@ -24,6 +24,11 @@ deploy() { # stack region cell template parameters...
   local stack=$1 region=$2 cell=$3 template=$4; shift 4
   sam deploy --template-file "$template" --stack-name "$stack" --resolve-s3 --region "$region" --capabilities CAPABILITY_IAM \
     --no-fail-on-empty-changeset --no-confirm-changeset --tags "Project=warmroute" "Stage=$ENVIRONMENT" "Cell=$cell" --parameter-overrides "$@" </dev/null; }
+# A new AWS account gets some services hours or days late. The demo leaves those out; run this again later to add them.
+missing() { # region aws-command...
+  local region=$1; shift
+  local answer; answer=$(aws "$@" --region "$region" 2>&1 >/dev/null </dev/null) && return 1
+  [[ $answer == *SubscriptionRequiredException* ]]; }
 # The webhook secret is created once, here, and never printed or stored in the template.
 secret() { # region value-or-empty
   local name=/warmroute/$ENVIRONMENT/webhook
@@ -34,7 +39,14 @@ secret() { # region value-or-empty
 
 cells_json='{}'; first=
 while IFS='|' read -r id region standby tenants edge parameters; do
-  stack=$(stack_name "$id"); sam validate --template-file template.yaml --region "$region" </dev/null
+  stack=$(stack_name "$id"); template=template.yaml
+  case " $parameters " in *" AuthMode=demo "*)
+    template=template.demo.yaml; canary=
+    if missing "$region" deploy list-applications; then canary=--no-canary; echo "CodeDeploy is not ready in this account: no gradual rollouts for now"; fi
+    if missing "$region" firehose list-delivery-streams; then parameters="$parameters LakeStreaming=no"; echo "Firehose is not ready in this account: no data lake for now"; fi
+    python3 open_demo.py $canary;;
+  esac
+  sam validate --template-file "$template" --region "$region" </dev/null
   # shellcheck disable=SC2206
   common=($parameters "CellId=$id" "CellTenants=$tenants" ${ALERT_EMAIL:+"AlertEmail=$ALERT_EMAIL"})
   if [ "$ENVIRONMENT" != demo ]; then
@@ -43,14 +55,14 @@ while IFS='|' read -r id region standby tenants edge parameters; do
     common+=("IntegrationSecretParam=/warmroute/$ENVIRONMENT/webhook")
   fi
   replica=(); [ "$standby" = - ] || replica=("StandbyRegion=$standby")
-  deploy "$stack" "$region" "$id" template.yaml "${common[@]}" ${replica[@]+"${replica[@]}"}
+  deploy "$stack" "$region" "$id" "$template" "${common[@]}" ${replica[@]+"${replica[@]}"}
   host=$(out "$stack" "$region" ApiHost)
   curl -fsS --retry 5 "https://$host/open/v1/status"; echo
   standby_host=
   if [ "$standby" != - ]; then
     table=$(out "$stack" "$region" TableName)
     stream=$(aws dynamodb describe-table --table-name "$table" --region "$standby" --query Table.LatestStreamArn --output text </dev/null)
-    deploy "$stack-standby" "$standby" "$id" template.yaml "${common[@]}" Role=standby Active=no "ReplicaTableName=$table" "ReplicaStreamArn=$stream" "PrimaryFieldKeyArn=$(out "$stack" "$region" FieldKeyArn)"
+    deploy "$stack-standby" "$standby" "$id" "$template" "${common[@]}" Role=standby Active=no "ReplicaTableName=$table" "ReplicaStreamArn=$stream" "PrimaryFieldKeyArn=$(out "$stack" "$region" FieldKeyArn)"
     standby_host=$(out "$stack-standby" "$standby" ApiHost)
   fi
   if [ "$edge" = edge ]; then

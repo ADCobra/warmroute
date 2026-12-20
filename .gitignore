@@ -12,3 +12,4 @@ infra/warmroute-cloudshell.zip
 video/work/
 video/clips/*.mp4
 .claude/
+infra/template.demo.yaml

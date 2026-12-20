@@ -78,6 +78,8 @@ The first screen stays simple: a 3D map, a five-step guided tour, and everything
 
 The engine in `shared/engine/` is plain TypeScript with no AWS dependency. Lambda runs it against DynamoDB; the browser demo runs the very same code against browser storage, so the public demo link works even without the backend, and the two can never drift apart. Every visitor gets a private copy of the demo, so judges trying the link at the same time never reset each other.
 
+**Live on AWS now.** The demo runs in Mumbai (ap-south-1). On 20 December 2026 we sent 100 simultaneous claims for one bundle to the live API: 1 succeeded and 99 were rejected. Three parts are built but waiting for AWS to enable them on our new account: Claude on Bedrock (the built-in rules answer until then), the Firehose feed into the data lake, and CodeDeploy canary releases.
+
 ## Challenges
 
 - **Correct concurrency.** We began with one DynamoDB item per demo, and every claim competed for it. Now each bundle is its own item. A claim checks that bundle's revision in one conditional transaction, so claims on different bundles never block each other, and planning runs afterwards from the stream.
@@ -89,21 +91,22 @@ The engine in `shared/engine/` is plain TypeScript with no AWS dependency. Lambd
 ## What we're proud of
 
 - A full cold night (shortage, a double claim, an outside donation, a cancellation, a cold snap, a check-in and a delivery) plays end to end in 60 seconds.
-- 85 backend tests and 3 for the client, including a 100-way claim race (also under injected faults), a 400-night property test of the optimiser against greedy, journal replay at every point of a night, offline-sync conflict rules and an exhaustive model check of the claim protocol, run in GitHub Actions on every push.
+- 94 backend tests and 3 for the client, including a 100-way claim race (also under injected faults), a 400-night property test of the optimiser against greedy, journal replay at every point of a night, offline-sync conflict rules and an exhaustive model check of the claim protocol, run in GitHub Actions on every push.
 - It's operable: one JSON log line and a set of CloudWatch metrics per request, X-Ray traces of every AWS call, a dashboard with alarms, and a dead-letter queue so no failed alert disappears.
 - Re-planning measurably improves fairness. In the demo, when another group drops 20 blankets at Station Road, moving a single bundle lifts the worst-off shelter from 40% to 50% coverage and nearly halves the gap between shelters. The impact dashboard shows the before and after.
 
 ## What's next
 
-- Run the whole stack on a real AWS account and replace the estimates with measurements.
+- Turn on Bedrock, Firehose and CodeDeploy once AWS enables them on the account, and replace the cost estimates with measurements.
 - Test with volunteers, shelter caretakers and screen-reader users.
 - Connect a real WhatsApp Business provider and an Amazon Connect phone line to the signed webhooks.
 - Weather per tenant city, and a SageMaker model trained on real (not sample) history.
 
 ## Links
 
-- Live demo: `https://…amplifyapp.com` (home page; the 60-second demo is at `#/start`)
+- Live demo: https://main.d1b4iaenv35567.amplifyapp.com (home page; the [60-second demo](https://main.d1b4iaenv35567.amplifyapp.com/#/start))
 - Video: `https://…`
+- Every advanced feature, and whether it is live, local or simulated: [FEATURES.md](FEATURES.md)
 - Code: `https://github.com/…`
 
 *Shelter names, headcounts and donations in the demo are sample data. Locations are real Ranchi neighbourhoods.*

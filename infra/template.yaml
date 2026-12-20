@@ -92,6 +92,11 @@ Parameters:
     Type: Number
     Default: 0
     Description: Concurrency kept for this cell's API, and its ceiling (0 = none). New AWS accounts may be too small to reserve any.
+  LakeStreaming:
+    Type: String
+    Default: 'yes'
+    AllowedValues: ['yes', 'no']
+    Description: Send the journal to the data lake. deploy.sh says 'no' while a new AWS account cannot use Firehose yet.
   IngestMaxConcurrency:
     Type: Number
     Default: 5
@@ -116,6 +121,7 @@ Conditions:
   HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
   RequireAuth: !Equals [!Ref AuthMode, cognito]
   IsPrimary: !Equals [!Ref Role, primary]
+  HasLakeStream: !And [!Condition IsPrimary, !Equals [!Ref LakeStreaming, 'yes']]
   IsStandby: !Equals [!Ref Role, standby]
   IsActive: !Equals [!Ref Active, 'yes']
   HasStandby: !And [!Condition IsPrimary, !Not [!Equals [!Ref StandbyRegion, '']]]
@@ -399,7 +405,7 @@ Resources:
             - {Name: data, Type: string}
   LakeRole:
     Type: AWS::IAM::Role
-    Condition: IsPrimary
+    Condition: HasLakeStream
     Properties:
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -424,7 +430,7 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${LakeDatabase}/warmroute_events'
   LakeStream:
     Type: AWS::KinesisFirehose::DeliveryStream
-    Condition: IsPrimary
+    Condition: HasLakeStream
     Properties:
       DeliveryStreamType: DirectPut
       DeliveryStreamEncryptionConfigurationInput: {KeyType: AWS_OWNED_CMK}
@@ -512,7 +518,9 @@ Resources:
       Policies:
         PasswordPolicy: {MinimumLength: 12, RequireLowercase: true, RequireNumbers: true, RequireSymbols: false, RequireUppercase: true}
       AdminCreateUserConfig: {AllowAdminCreateUserOnly: true}
-      UserPoolAddOns: {AdvancedSecurityMode: AUDIT}
+      # Threat protection needs the paid Plus tier, so it is on only when people sign in.
+      UserPoolTier: !If [RequireAuth, PLUS, ESSENTIALS]
+      UserPoolAddOns: !If [RequireAuth, {AdvancedSecurityMode: AUDIT}, !Ref AWS::NoValue]
       Schema:
         - {Name: tenant, AttributeDataType: String, Mutable: false, StringAttributeConstraints: {MinLength: '2', MaxLength: '32'}}
         - {Name: volunteerId, AttributeDataType: String, Mutable: true, StringAttributeConstraints: {MinLength: '1', MaxLength: '40'}}
@@ -593,7 +601,7 @@ Resources:
             JwtConfiguration:
               issuer: !Sub 'https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}'
               audience: [!Ref UserPoolClient]
-        DefaultAuthorizer: !If [RequireAuth, Cognito, !Ref AWS::NoValue]
+        DefaultAuthorizer: Cognito # SAM takes no condition here; open_demo.py removes sign-in for AuthMode=demo
   WarmRoute:
     Type: AWS::Serverless::Function
     Properties:
@@ -606,7 +614,7 @@ Resources:
       AutoPublishAlias: live
       DeploymentPreference:
         Type: Canary10Percent5Minutes
-        Alarms: [!Ref CanaryErrorsAlarm, !Ref Api5xxAlarm]
+        Alarms: [!Ref CanaryErrorsAlarm] # an alarm on the API would make a loop (API, alias, rollout, alarm)
       ReservedConcurrentExecutions: !If [HasReserved, !Ref ApiReservedConcurrency, !Ref AWS::NoValue]
       Environment:
         Variables:
@@ -624,7 +632,7 @@ Resources:
           USE_LOCATION_ROUTES: '1'
           DEAD_LETTER_QUEUE_URL: !Ref FailedEvents
           APPCONFIG_APP: !Ref FlagsApp
-          APPCONFIG_ENV: !GetAtt FlagsEnvironment.EnvironmentId
+          APPCONFIG_ENV: !Ref Stage # its name: the ID would make a loop (environment, alarm, API, function)
           APPCONFIG_PROFILE: !GetAtt FlagsProfile.ConfigurationProfileId
       # Asynchronous (EventBridge) invocations: 2 retries, then the event goes to the dead-letter queue.
       EventInvokeConfig:
@@ -660,7 +668,7 @@ Resources:
             - Effect: Allow
               Action: [sqs:SendMessage]
               Resource: !GetAtt FailedEvents.Arn
-            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/${FlagsEnvironment.EnvironmentId}/configuration/${FlagsProfile.ConfigurationProfileId}'}
+            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/*/configuration/${FlagsProfile.ConfigurationProfileId}'}
       Events:
         State:
           Type: HttpApi
@@ -834,14 +842,14 @@ Resources:
           ALERT_TOPIC_ARN: !Ref AlertTopic
           DEAD_LETTER_QUEUE_URL: !Ref FailedEvents
           APPCONFIG_APP: !Ref FlagsApp
-          APPCONFIG_ENV: !GetAtt FlagsEnvironment.EnvironmentId
+          APPCONFIG_ENV: !Ref Stage # its name: the ID would make a loop (environment, alarm, API, function)
           APPCONFIG_PROFILE: !GetAtt FlagsProfile.ConfigurationProfileId
       Policies:
         - Statement:
             - {Effect: Allow, Action: [sts:AssumeRole, sts:TagSession], Resource: !GetAtt TenantRole.Arn}
             - {Effect: Allow, Action: ['sns:Publish'], Resource: !Ref AlertTopic}
             - {Effect: Allow, Action: ['sqs:SendMessage'], Resource: !GetAtt FailedEvents.Arn}
-            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/${FlagsEnvironment.EnvironmentId}/configuration/${FlagsProfile.ConfigurationProfileId}'}
+            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/*/configuration/${FlagsProfile.ConfigurationProfileId}'}
       Events:
         Changes:
           Type: DynamoDB
@@ -871,14 +879,14 @@ Resources:
       MemorySize: 256
       Environment:
         Variables:
-          FIREHOSE_NAME: !If [IsPrimary, !Ref LakeStream, '']
+          FIREHOSE_NAME: !If [HasLakeStream, !Ref LakeStream, '']
           CONNECTIONS_TABLE: !Ref Connections
           HOOK_QUEUE_URL: !Ref HookQueue
           WS_ENDPOINT: !Sub 'https://${WsApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/live'
       Policies:
         - Statement:
             - !If
-              - IsPrimary
+              - HasLakeStream
               - Effect: Allow
                 Action: [firehose:PutRecordBatch]
                 Resource: !GetAtt LakeStream.Arn
@@ -966,7 +974,15 @@ Resources:
       DeploymentDurationInMinutes: 20
       FinalBakeTimeInMinutes: 10
       ReplicateTo: NONE
-  # The first version goes out at once: nothing is running yet. Later ones use the gradual strategy.
+  # The first version goes out at once, with no watching time: nothing is running yet. Later ones use the gradual strategy.
+  FlagsAtOnce:
+    Type: AWS::AppConfig::DeploymentStrategy
+    Properties:
+      Name: !Sub '${AWS::StackName}-at-once'
+      GrowthFactor: 100
+      DeploymentDurationInMinutes: 0
+      FinalBakeTimeInMinutes: 0
+      ReplicateTo: NONE
   FlagsFirstDeployment:
     Type: AWS::AppConfig::Deployment
     Properties:
@@ -974,7 +990,7 @@ Resources:
       EnvironmentId: !GetAtt FlagsEnvironment.EnvironmentId
       ConfigurationProfileId: !GetAtt FlagsProfile.ConfigurationProfileId
       ConfigurationVersion: !GetAtt FlagsFirstVersion.VersionNumber
-      DeploymentStrategyId: AppConfig.AllAtOnce
+      DeploymentStrategyId: !Ref FlagsAtOnce
 
   # --- Field encryption: check-in messages and webhook secrets are sealed with this key before they are
   # stored, so reading the table is not enough to read them (docs/privacy-dpdp.md). ---
@@ -1019,7 +1035,7 @@ Resources:
           HOOK_QUEUE_URL: !Ref HookQueue
           API_LOG_GROUP: !Ref Logs
           APPCONFIG_APP: !Ref FlagsApp
-          APPCONFIG_ENV: !GetAtt FlagsEnvironment.EnvironmentId
+          APPCONFIG_ENV: !Ref Stage # its name: the ID would make a loop (environment, alarm, API, function)
           APPCONFIG_PROFILE: !GetAtt FlagsProfile.ConfigurationProfileId
       EventInvokeConfig:
         MaximumRetryAttempts: 2
@@ -1028,7 +1044,7 @@ Resources:
         - Statement:
             - {Effect: Allow, Action: [sts:AssumeRole, sts:TagSession], Resource: !GetAtt TenantRole.Arn}
             - {Effect: Allow, Action: ['sqs:SendMessage'], Resource: [!GetAtt DraftQueue.Arn, !GetAtt HookQueue.Arn, !GetAtt FailedEvents.Arn]}
-            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/${FlagsEnvironment.EnvironmentId}/configuration/${FlagsProfile.ConfigurationProfileId}'}
+            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/*/configuration/${FlagsProfile.ConfigurationProfileId}'}
             # The chat helper.
             - {Effect: Allow, Action: ['bedrock:InvokeModel'], Resource: [!Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.anthropic.claude-*', !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-*', !Sub 'arn:${AWS::Partition}:bedrock:::foundation-model/anthropic.claude-*']}
             - {Effect: Allow, Action: [geo-routes:CalculateRouteMatrix], Resource: !Sub 'arn:${AWS::Partition}:geo-routes:${AWS::Region}::provider/default'}
@@ -1113,14 +1129,14 @@ Resources:
           BEDROCK_REGION: ap-south-1
           USE_LOCATION_ROUTES: '1'
           APPCONFIG_APP: !Ref FlagsApp
-          APPCONFIG_ENV: !GetAtt FlagsEnvironment.EnvironmentId
+          APPCONFIG_ENV: !Ref Stage # its name: the ID would make a loop (environment, alarm, API, function)
           APPCONFIG_PROFILE: !GetAtt FlagsProfile.ConfigurationProfileId
       Policies:
         - Statement:
             - {Effect: Allow, Action: [sts:AssumeRole, sts:TagSession], Resource: !GetAtt TenantRole.Arn}
             - {Effect: Allow, Action: ['bedrock:InvokeModel'], Resource: [!Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.anthropic.claude-*', !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-*', !Sub 'arn:${AWS::Partition}:bedrock:::foundation-model/anthropic.claude-*']}
             - {Effect: Allow, Action: [geo-routes:CalculateRouteMatrix], Resource: !Sub 'arn:${AWS::Partition}:geo-routes:${AWS::Region}::provider/default'}
-            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/${FlagsEnvironment.EnvironmentId}/configuration/${FlagsProfile.ConfigurationProfileId}'}
+            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/*/configuration/${FlagsProfile.ConfigurationProfileId}'}
       Events:
         Queue:
           Type: SQS
@@ -1158,13 +1174,13 @@ Resources:
           FIELD_KEY_ARN: !If [IsPrimary, !GetAtt FieldKey.Arn, !GetAtt FieldKeyReplica.Arn]
           HOOK_QUEUE_URL: !Ref HookQueue
           APPCONFIG_APP: !Ref FlagsApp
-          APPCONFIG_ENV: !GetAtt FlagsEnvironment.EnvironmentId
+          APPCONFIG_ENV: !Ref Stage # its name: the ID would make a loop (environment, alarm, API, function)
           APPCONFIG_PROFILE: !GetAtt FlagsProfile.ConfigurationProfileId
       Policies:
         - Statement:
             - {Effect: Allow, Action: [sts:AssumeRole, sts:TagSession], Resource: !GetAtt TenantRole.Arn}
             - {Effect: Allow, Action: ['sqs:SendMessage'], Resource: !GetAtt HookQueue.Arn}
-            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/${FlagsEnvironment.EnvironmentId}/configuration/${FlagsProfile.ConfigurationProfileId}'}
+            - {Effect: Allow, Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration], Resource: !Sub 'arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${FlagsApp}/environment/*/configuration/${FlagsProfile.ConfigurationProfileId}'}
       Events:
         Queue:
           Type: SQS

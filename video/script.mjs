@@ -6,81 +6,84 @@ import { join } from 'node:path';
  * Change a line here and run `node video/make.mjs`: voice, captions and picture all follow the new length.
  */
 const ALL = [
-  { id: 'cold', lead: 1.2, tail: 0.5, lines: [
-    { cap: 'It’s a winter night in Ranchi.' },
-    { cap: 'Three shelters. Seventy-seven people. Only forty-five blankets.' },
-    { cap: 'Two volunteers drive to the same pickup, while another bag waits.' },
-    { cap: 'And nobody can see which shelter is furthest behind.' },
+  { id: 'cold', lead: 0.9, tail: 0.4, lines: [
+    { cap: 'It’s a December night in Ranchi.' },
+    { cap: 'Three shelters, seventy-seven people, and only forty-five blankets.' },
+    { cap: 'Two volunteers ride to the same bag. Another one just sits there.' },
+    { cap: 'And nobody knows which shelter is worst off.' },
   ] },
-  { id: 'title', lead: 0.5, tail: 0.6, lines: [
-    { cap: 'This is WarmRoute.', say: 'This is Warm Route.' },
-    { cap: 'It decides where every blanket goes, fairly, and plans again in seconds when the night changes.' },
+  { id: 'title', lead: 0.4, tail: 0.5, lines: [
+    { cap: 'So we built WarmRoute.', say: 'So we built Warm Route.' },
+    { cap: 'It works out where each blanket should go, and redoes the plan when things change.' },
   ] },
-  { id: 'fair', chapter: 'A fair plan', lead: 0.6, tail: 1.8, lines: [
-    { cap: 'Each column is a shelter. The height is what people need tonight. The colour is what’s on the way.' },
-    { cap: 'The worst-off shelter comes first. Children, older people, and people sleeping outdoors break the ties.' },
-    { cap: 'And every decision comes with a reason.' },
+  { id: 'fair', chapter: 'Who goes first', lead: 0.5, tail: 1.4, lines: [
+    { cap: 'Each column is a shelter. Taller needs more. The colour is what’s already coming.' },
+    { cap: 'Whoever has the least goes first. Then kids, older people, and anyone sleeping outside.' },
+    { cap: 'And it tells you why, for every bundle.' },
   ] },
-  { id: 'race', chapter: 'No double claims', lead: 0.5, tail: 0.7, lines: [
-    { cap: 'Now, the hard part. Riya and Aman tap Claim on the same bundle, at the same moment.' },
-    { cap: 'Exactly one wins. The other is told at once, and offered the next bundle.' },
-    { cap: 'Then we fired a hundred claims together.' },
-    { cap: 'One success. Ninety-nine rejections.' },
+  { id: 'race', chapter: 'Two people, one bundle', lead: 0.4, tail: 0.5, lines: [
+    { cap: 'This was the tricky part. Riya and Aman tap Claim on the same bundle, at the same time.' },
+    { cap: 'Only one of them gets it. The other one is pointed to the next bundle.' },
+    { cap: 'Then we sent a hundred claims at once, to the live server.' },
+    { cap: 'One got through. Ninety-nine were turned away.' },
   ] },
-  { id: 'gift', chapter: 'The night changes', lead: 0.6, tail: 1.2, lines: [
-    { cap: 'Another group drops twenty blankets at Station Road.' },
-    { cap: 'WarmRoute moves only what has to move. Everyone else keeps their directions.', say: 'Warm Route moves only what has to move. Everyone else keeps their directions.' },
+  { id: 'gift', chapter: 'Then the night changes', lead: 0.5, tail: 0.9, lines: [
+    { cap: 'Someone else drops off twenty blankets at Station Road.' },
+    { cap: 'WarmRoute moves only what it has to, and leaves everyone else alone.', say: 'Warm Route moves only what it has to, and leaves everyone else alone.' },
   ] },
-  { id: 'snap', chapter: 'The night changes', lead: 0.5, tail: 0.6, lines: [
-    { cap: 'Then the temperature falls to three degrees.' },
-    { cap: 'Below five, everyone needs two of each item.' },
-    { cap: 'Need doubles, the plan is checked again, and shelters that run low raise an alert.' },
+  { id: 'snap', chapter: 'Then the night changes', lead: 0.4, tail: 0.5, lines: [
+    { cap: 'Now it drops to three degrees.' },
+    { cap: 'Under five, everyone needs two of each thing.' },
+    { cap: 'So the need doubles, and any shelter running low shows up as an alert.' },
   ] },
-  { id: 'checkin', chapter: 'Made for the people who use it', lead: 0.7, tail: 1.2, lines: [
-    { cap: 'A caretaker sends one line in Hinglish.' },
-    { cap: 'WarmRoute reads the numbers, a person confirms, and the plan updates.', say: 'Warm Route reads the numbers, a person confirms, and the plan updates.' },
-    { cap: 'And the whole app speaks Hindi.' },
+  { id: 'checkin', chapter: 'Just text it', lead: 0.6, tail: 1.0, lines: [
+    { cap: 'A caretaker can just type it, in Hinglish.' },
+    { cap: 'The app picks out the numbers, a person checks them, and the plan updates.' },
+    { cap: 'It all works in Hindi too.' },
   ] },
-  { id: 'ask', chapter: 'Ask, then decide', lead: 0.8, tail: 1.6, lines: [
-    { cap: 'Just ask, and it answers from tonight’s live numbers.' },
-    { cap: 'It drafts the night’s plan too, in two languages. But a person always approves it.' },
+  { id: 'ask', chapter: 'Ask it', lead: 0.6, tail: 1.2, lines: [
+    { cap: 'You can ask Claude things, and it answers from tonight’s numbers.' },
+    { cap: 'It’ll draft a plan for the night as well. Someone still has to approve it.' },
   ] },
-  { id: 'offline', chapter: 'Works without signal', lead: 0.6, tail: 1.2, lines: [
-    { cap: 'No signal? Keep going.' },
-    { cap: 'Every tap is saved on the phone, and sent in order when the network is back.' },
+  { id: 'offline', chapter: 'No signal', lead: 0.5, tail: 1.0, lines: [
+    { cap: 'Lost signal? Keep tapping.' },
+    { cap: 'Your taps stay on the phone, and go out in order once you’re back online.' },
   ] },
-  { id: 'routes', chapter: 'Fewer kilometres', lead: 0.6, tail: 1.2, lines: [
-    { cap: 'One trip covers many stops: about {km} kilometres, instead of {alone}.' },
-    { cap: 'And you can rewind the night, to any moment.' },
+  { id: 'routes', chapter: 'One trip', lead: 0.5, tail: 1.0, lines: [
+    { cap: 'Sharing the stops takes about {km} kilometres of driving, not {alone}.' },
+    { cap: 'And you can scroll back to see how the night went.' },
   ] },
-  { id: 'aws', chapter: 'Built on AWS', lead: 0.7, tail: 0.6, lines: [
-    { cap: 'Here’s how it’s built on AWS.', say: "Here's how it's built, on A W S." },
-    { cap: 'Amplify hosts the app. API Gateway calls Lambda, which runs the planning engine.', say: 'Amplify hosts the app. A P I Gateway calls Lambda, which runs the planning engine.' },
-    { cap: 'DynamoDB keeps one item per bundle, and a conditional write lets only one claim through.', say: 'Dynamo D B keeps one item per bundle, and a conditional write lets only one claim through.' },
-    { cap: 'Its stream wakes the optimiser, and updates every phone live.' },
-    { cap: 'EventBridge checks the forecast before nightfall.', say: 'Event Bridge checks the forecast before nightfall.' },
-    { cap: 'Claude, on Amazon Bedrock, reads check-ins and drafts the plan.' },
-    { cap: 'SNS sends the alerts. Location Service finds the roads.', say: 'S N S sends the alerts. Location Service finds the roads.' },
-    { cap: 'And CloudWatch and X-Ray watch everything.', say: 'And Cloud Watch, and X-Ray, watch everything.' },
+  { id: 'aws', chapter: 'How it runs on AWS', lead: 0.5, tail: 0.5, lines: [
+    { cap: 'All of this runs on AWS.', say: 'All of this runs on A W S.' },
+    { cap: 'Amplify serves the app. API Gateway passes every tap to Lambda, which does the planning.', say: 'Amplify serves the app. A P I Gateway passes every tap to Lambda, which does the planning.' },
+    { cap: 'Each bundle is one DynamoDB item, and a claim only saves if nobody got there first.', say: 'Each bundle is one Dynamo D B item, and a claim only saves if nobody got there first.' },
+    { cap: 'Every change wakes the planner, and updates the phones.' },
+    { cap: 'EventBridge checks the forecast each evening.', say: 'Event Bridge checks the forecast each evening.' },
+    { cap: 'Claude is built in, to answer questions and draft the plan.' },
+    { cap: 'SNS sends alerts, and Location Service finds the roads.', say: 'S N S sends alerts, and Location Service finds the roads.' },
+    { cap: 'CloudWatch and X-Ray keep an eye on it.', say: 'Cloud Watch and X-Ray keep an eye on it.' },
   ] },
-  // Only used when video/clips/live.mp4 exists: about 7 seconds of the AWS console, recorded after the deploy.
-  { id: 'live', optional: true, chapter: 'Live on AWS', lead: 0.6, tail: 0.6, lines: [
-    { cap: 'And here it is, live. The claim in DynamoDB, the forecast schedule, and the alarms.', say: 'And here it is, live. The claim in Dynamo D B, the forecast schedule, and the alarms.' },
+  { id: 'live', chapter: 'Live on AWS', lead: 0.5, tail: 0.8, lines: [
+    { cap: 'Here it is in the AWS console. Every bundle is a row in DynamoDB.', say: 'Here it is in the A W S console. Every bundle is a row in Dynamo D B.' },
+    { cap: 'Eight Lambda functions do the work.' },
+    { cap: 'Two alarms are red. That was our hundred-claim test.' },
+    { cap: 'And Amplify has the site live.' },
   ] },
-  { id: 'proof', chapter: 'Checked, not hoped', lead: 0.6, tail: 1.2, lines: [
-    { cap: 'This one condition stops double claims.' },
-    { cap: 'A model checker tries every possible order of three phones racing.' },
-    { cap: 'Take the condition away, and it finds the double claim.' },
+  { id: 'features', chapter: 'Under the hood', lead: 0.5, tail: 1.6, lines: [
+    { cap: 'Here’s the engineering underneath, marked by what’s really live.' },
+    { cap: 'Green is running on AWS today. Blue, we’ve only run on our own computer.', say: "Green is running on A W S today. Blue, we've only run on our own computer." },
+    { cap: 'Orange is built into the code.' },
+    { cap: 'And grey is simulated, like the WhatsApp and phone lines.', say: 'And grey is simulated, like the Whats App and phone lines.' },
   ] },
-  { id: 'close', lead: 0.5, tail: 2.6, lines: [
-    { cap: 'Tonight, forty-five people get a blanket, and we know exactly who still needs one.' },
-    { cap: 'WarmRoute. When relief is scarce, every blanket counts.', say: 'Warm Route. When relief is scarce, every blanket counts.' },
+  { id: 'close', lead: 0.4, tail: 2.2, lines: [
+    { cap: 'Tonight, this plan gets a blanket to forty-five people, and shows us who’s still waiting.' },
+    { cap: 'WarmRoute. Every blanket counts.', say: 'Warm Route. Every blanket counts.' },
   ] },
 ];
 /** A clip with a scene's name replaces that scene's picture; the voice, captions and music stay. */
 export const clipOf = (id) => join(import.meta.dirname, 'clips', `${id}.mp4`);
 export const SCENES = ALL.filter((s) => !s.optional || existsSync(clipOf(s.id)));
 /** Figures the app showed when the film was made; the recorder stops if the app shows anything else. */
-export const FACTS = { km: '37', alone: '125', resources: '82' };
-export const GAP = 0.28;
+export const FACTS = { km: '71', alone: '213', resources: '149' };
+export const GAP = 0.24;
 export const FPS = 30;

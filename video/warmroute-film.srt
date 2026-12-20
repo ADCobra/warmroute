@@ -1,159 +1,179 @@
 1
-00:00:01,200 --> 00:00:02,905
-It’s a winter night in Ranchi.
+00:00:00,900 --> 00:00:02,696
+It’s a December night in Ranchi.
 
 2
-00:00:03,035 --> 00:00:07,580
-Three shelters. Seventy-seven people. Only forty-five blankets.
+00:00:02,786 --> 00:00:07,212
+Three shelters, seventy-seven people, and only forty-five blankets.
 
 3
-00:00:07,710 --> 00:00:11,767
-Two volunteers drive to the same pickup, while another bag waits.
+00:00:07,302 --> 00:00:11,348
+Two volunteers ride to the same bag. Another one just sits there.
 
 4
-00:00:11,897 --> 00:00:14,796
-And nobody can see which shelter is furthest behind.
+00:00:11,438 --> 00:00:13,903
+And nobody knows which shelter is worst off.
 
 5
-00:00:15,667 --> 00:00:16,887
-This is WarmRoute.
+00:00:14,567 --> 00:00:16,140
+So we built WarmRoute.
 
 6
-00:00:17,017 --> 00:00:22,458
-It decides where every blanket goes, fairly, and plans again in seconds when the night changes.
+00:00:16,230 --> 00:00:21,157
+It works out where each blanket should go, and redoes the plan when things change.
 
 7
-00:00:23,533 --> 00:00:29,112
-Each column is a shelter. The height is what people need tonight. The colour is what’s on the way.
+00:00:22,033 --> 00:00:26,971
+Each column is a shelter. Taller needs more. The colour is what’s already coming.
 
 8
-00:00:29,242 --> 00:00:35,312
-The worst-off shelter comes first. Children, older people, and people sleeping outdoors break the ties.
+00:00:27,061 --> 00:00:32,258
+Whoever has the least goes first. Then kids, older people, and anyone sleeping outside.
 
 9
-00:00:35,442 --> 00:00:37,560
-And every decision comes with a reason.
+00:00:32,348 --> 00:00:34,622
+And it tells you why, for every bundle.
 
 10
-00:00:39,733 --> 00:00:45,079
-Now, the hard part. Riya and Aman tap Claim on the same bundle, at the same moment.
+00:00:36,300 --> 00:00:41,779
+This was the tricky part. Riya and Aman tap Claim on the same bundle, at the same time.
 
 11
-00:00:45,209 --> 00:00:49,728
-Exactly one wins. The other is told at once, and offered the next bundle.
+00:00:41,869 --> 00:00:45,872
+Only one of them gets it. The other one is pointed to the next bundle.
 
 12
-00:00:49,858 --> 00:00:52,142
-Then we fired a hundred claims together.
+00:00:45,962 --> 00:00:49,272
+Then we sent a hundred claims at once, to the live server.
 
 13
-00:00:52,272 --> 00:00:55,062
-One success. Ninety-nine rejections.
+00:00:49,362 --> 00:00:52,289
+One got through. Ninety-nine were turned away.
 
 14
-00:00:56,233 --> 00:00:59,310
-Another group drops twenty blankets at Station Road.
+00:00:53,167 --> 00:00:56,419
+Someone else drops off twenty blankets at Station Road.
 
 15
-00:00:59,440 --> 00:01:04,053
-WarmRoute moves only what has to move. Everyone else keeps their directions.
+00:00:56,509 --> 00:01:00,704
+WarmRoute moves only what it has to, and leaves everyone else alone.
 
 16
-00:01:05,633 --> 00:01:07,947
-Then the temperature falls to three degrees.
+00:01:01,867 --> 00:01:03,682
+Now it drops to three degrees.
 
 17
-00:01:08,077 --> 00:01:11,026
-Below five, everyone needs two of each item.
+00:01:03,772 --> 00:01:06,668
+Under five, everyone needs two of each thing.
 
 18
-00:01:11,156 --> 00:01:15,662
-Need doubles, the plan is checked again, and shelters that run low raise an alert.
+00:01:06,758 --> 00:01:10,933
+So the need doubles, and any shelter running low shows up as an alert.
 
 19
-00:01:16,833 --> 00:01:19,183
-A caretaker sends one line in Hinglish.
+00:01:11,900 --> 00:01:14,316
+A caretaker can just type it, in Hinglish.
 
 20
-00:01:19,313 --> 00:01:23,437
-WarmRoute reads the numbers, a person confirms, and the plan updates.
+00:01:14,406 --> 00:01:18,407
+The app picks out the numbers, a person checks them, and the plan updates.
 
 21
-00:01:23,567 --> 00:01:25,371
-And the whole app speaks Hindi.
+00:01:18,497 --> 00:01:20,207
+It all works in Hindi too.
 
 22
-00:01:27,233 --> 00:01:30,084
-Just ask, and it answers from tonight’s live numbers.
+00:01:21,667 --> 00:01:25,128
+You can ask Claude things, and it answers from tonight’s numbers.
 
 23
-00:01:30,214 --> 00:01:35,240
-It drafts the night’s plan too, in two languages. But a person always approves it.
+00:01:25,218 --> 00:01:29,600
+It’ll draft a plan for the night as well. Someone still has to approve it.
 
 24
-00:01:37,300 --> 00:01:39,199
-No signal? Keep going.
+00:01:31,167 --> 00:01:33,201
+Lost signal? Keep tapping.
 
 25
-00:01:39,329 --> 00:01:43,486
-Every tap is saved on the phone, and sent in order when the network is back.
+00:01:33,291 --> 00:01:37,086
+Your taps stay on the phone, and go out in order once you’re back online.
 
 26
-00:01:45,167 --> 00:01:50,810
-One trip covers many stops: about 37 kilometres, instead of 125.
+00:01:38,467 --> 00:01:43,120
+Sharing the stops takes about 71 kilometres of driving, not 213.
 
 27
-00:01:50,940 --> 00:01:53,448
-And you can rewind the night, to any moment.
+00:01:43,210 --> 00:01:45,944
+And you can scroll back to see how the night went.
 
 28
-00:01:55,200 --> 00:01:57,264
-Here’s how it’s built on AWS.
+00:01:47,300 --> 00:01:49,152
+All of this runs on AWS.
 
 29
-00:01:57,394 --> 00:02:02,691
-Amplify hosts the app. API Gateway calls Lambda, which runs the planning engine.
+00:01:49,242 --> 00:01:54,868
+Amplify serves the app. API Gateway passes every tap to Lambda, which does the planning.
 
 30
-00:02:02,821 --> 00:02:08,256
-DynamoDB keeps one item per bundle, and a conditional write lets only one claim through.
+00:01:54,958 --> 00:02:00,399
+Each bundle is one DynamoDB item, and a claim only saves if nobody got there first.
 
 31
-00:02:08,386 --> 00:02:11,932
-Its stream wakes the optimiser, and updates every phone live.
+00:02:00,489 --> 00:02:03,469
+Every change wakes the planner, and updates the phones.
 
 32
-00:02:12,062 --> 00:02:14,890
-EventBridge checks the forecast before nightfall.
+00:02:03,559 --> 00:02:06,130
+EventBridge checks the forecast each evening.
 
 33
-00:02:15,020 --> 00:02:18,757
-Claude, on Amazon Bedrock, reads check-ins and drafts the plan.
+00:02:06,220 --> 00:02:09,516
+Claude is built in, to answer questions and draft the plan.
 
 34
-00:02:18,887 --> 00:02:22,805
-SNS sends the alerts. Location Service finds the roads.
+00:02:09,606 --> 00:02:13,099
+SNS sends alerts, and Location Service finds the roads.
 
 35
-00:02:22,935 --> 00:02:25,376
-And CloudWatch and X-Ray watch everything.
+00:02:13,189 --> 00:02:15,343
+CloudWatch and X-Ray keep an eye on it.
 
 36
-00:02:26,433 --> 00:02:28,669
-This one condition stops double claims.
+00:02:16,200 --> 00:02:21,062
+Here it is in the AWS console. Every bundle is a row in DynamoDB.
 
 37
-00:02:28,799 --> 00:02:32,506
-A model checker tries every possible order of three phones racing.
+00:02:21,152 --> 00:02:23,177
+Eight Lambda functions do the work.
 
 38
-00:02:32,636 --> 00:02:35,418
-Take the condition away, and it finds the double claim.
+00:02:23,267 --> 00:02:26,463
+Two alarms are red. That was our hundred-claim test.
 
 39
-00:02:37,000 --> 00:02:42,078
-Tonight, forty-five people get a blanket, and we know exactly who still needs one.
+00:02:26,553 --> 00:02:28,401
+And Amplify has the site live.
 
 40
-00:02:42,208 --> 00:02:46,067
-WarmRoute. When relief is scarce, every blanket counts.
+00:02:29,567 --> 00:02:32,691
+Here’s the engineering underneath, marked by what’s really live.
+
+41
+00:02:32,781 --> 00:02:37,929
+Green is running on AWS today. Blue, we’ve only run on our own computer.
+
+42
+00:02:38,019 --> 00:02:39,688
+Orange is built into the code.
+
+43
+00:02:39,778 --> 00:02:43,098
+And grey is simulated, like the WhatsApp and phone lines.
+
+44
+00:02:44,967 --> 00:02:50,263
+Tonight, this plan gets a blanket to forty-five people, and shows us who’s still waiting.
+
+45
+00:02:50,353 --> 00:02:52,758
+WarmRoute. Every blanket counts.

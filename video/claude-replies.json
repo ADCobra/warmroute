@@ -1,0 +1,85 @@
+{
+ "assistant": [
+  [
+   {
+    "type": "tool_use",
+    "id": "a1",
+    "name": "tonight",
+    "input": {}
+   }
+  ],
+  [
+   {
+    "type": "tool_use",
+    "id": "a2",
+    "name": "answer",
+    "input": {
+     "text": "कोकर कम्युनिटी हॉल में 25 लोग हैं, इसलिए 25 कंबल चाहिए। 15 का इंतज़ाम प्लान में है, 10 अभी कम हैं। अभी तक एक भी पहुँचा नहीं है।",
+     "pages": [
+      "coordinator"
+     ]
+    }
+   }
+  ]
+ ],
+ "plan": [
+  [
+   {
+    "type": "tool_use",
+    "id": "p1",
+    "name": "tonight",
+    "input": {}
+   },
+   {
+    "type": "tool_use",
+    "id": "p2",
+    "name": "what_if",
+    "input": {
+     "minTempC": 5,
+     "headcountPct": 0
+    }
+   },
+   {
+    "type": "tool_use",
+    "id": "p3",
+    "name": "routes",
+    "input": {}
+   },
+   {
+    "type": "tool_use",
+    "id": "p4",
+    "name": "demand",
+    "input": {}
+   }
+  ],
+  [
+   {
+    "type": "tool_use",
+    "id": "p5",
+    "name": "submit_plan",
+    "input": {
+     "headline_en": "It drops to 9.2 °C tonight, and stock falls short at all 3 shelters.",
+     "steps_en": [
+      "Serve Station Road Night Shelter first: 40 people, and only 38% of what they need is planned.",
+      "Reach Kokar Community Hall before it closes at 22:30. It has 12 children.",
+      "Lalpur Footpath Camp sleeps outdoors, so get its 10 blankets there early.",
+      "Ask donors now for 32 blankets and 57 jackets. The stock we have does not cover everyone."
+     ],
+     "headline_hi": "आज रात पारा 9.2 °C तक गिरेगा, और तीनों आश्रयों में सामान कम है।",
+     "steps_hi": [
+      "सबसे पहले Station Road Night Shelter जाएँ: वहाँ 40 लोग हैं और ज़रूरत का सिर्फ़ 38% प्लान में है।",
+      "Kokar Community Hall 22:30 पर बंद होता है, उससे पहले पहुँचें। वहाँ 12 बच्चे हैं।",
+      "Lalpur Footpath Camp के लोग बाहर सोते हैं, इसलिए उनके 10 कंबल जल्दी पहुँचाएँ।",
+      "दानदाताओं से अभी 32 कंबल और 57 जैकेट माँगें। जो सामान है, वह सबके लिए काफ़ी नहीं है।"
+     ],
+     "focus": [
+      "sh-a",
+      "sh-b"
+     ],
+     "ask_blankets": 32,
+     "ask_jackets": 57
+    }
+   }
+  ]
+ ]
+}

@@ -33,7 +33,7 @@ function music(timing) {
     const at = (id) => S[id] && t >= S[id].at - .01 && t < S[id].at + S[id].duration;
     if (at('cold')) return [.85, 0, 0]; if (at('title')) return [1, .8, 0]; if (at('fair')) return [.9, .8, .45]; if (at('race')) return [.9, 1, .9];
     if (at('gift')) return [.9, .8, .6]; if (at('snap')) return [1, .55, .75]; if (at('checkin')) return [.95, .8, .4]; if (at('ask')) return [.95, .9, .55]; if (at('offline')) return [.9, .5, .55];
-    if (at('routes')) return [.9, 1, .8]; if (at('aws')) return [.9, 1, 1]; if (at('live')) return [.95, 1, 1]; if (at('proof')) return [1, .6, .6]; return [1.1, .7, 0];
+    if (at('routes')) return [.9, 1, .8]; if (at('aws')) return [.9, 1, 1]; if (at('live')) return [.95, 1, 1]; if (at('features')) return [1, .9, .9]; if (at('proof')) return [1, .6, .6]; return [1.1, .7, 0];
   };
   const put = (i, l, r, wet) => { if (i < 0 || i >= N) return; dry[0][i] += l; dry[1][i] += r; send[0][i] += l * wet; send[1][i] += r * wet; };
   const pad = (t, len, notes, g, bright) => {
@@ -61,7 +61,7 @@ function music(timing) {
   for (let b = -1, t = first - bar; t < end; b++, t += bar) {
     const T = Math.max(0, t), [p, ar, dr] = level(t + .05), k = Math.round((t - from('title')) / bar);
     if (t > logoAt - bar * .6) { pad(Math.max(t, logoAt - .4), Math.max(.5, end - t - 2.2), [36, 48, 55, 60, 64, 67], 1.25, .9); [60, 64, 67, 72, 76, 79].forEach((m, i) => pluck(logoAt + i * .13, m, 1.1 - i * .08, (i % 2 ? .4 : -.4))); bass(logoAt, 36, 1.2); break; }
-    const c = chords[k < 0 ? dark[(k + 400) % 4] : t >= from('aws') - .1 && t < from('proof') - .1 ? lift[((k % 8) + 8) % 8] : hope[k % 4]];
+    const c = chords[k < 0 ? dark[(k + 400) % 4] : t >= from('aws') - .1 && t < from('close') - .1 ? lift[((k % 8) + 8) % 8] : hope[k % 4]];
     pad(T, bar - (T - t), c, p, k < 0 ? .25 : .75);
     if (k < 0) { if (k % 2 === 0 && t > 1) { pluck(t, c[3] + 12, .55, .3); pluck(t + beat * 2.5, c[2] + 12, .4, -.3); } continue; }
     const up = [c[1], c[2], c[3], c[4], c[2] + 12, c[4], c[3], c[2]];

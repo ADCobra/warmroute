@@ -11,6 +11,7 @@ import { DEFAULT_TENANT, TENANT_IDS } from '../../shared/engine/seed';
 import { dayOf, usdFor } from '../../shared/engine/finops';
 import { experimentFrom, sideFlags } from '../../shared/engine/flags';
 import { eventsOf } from '../../shared/engine/webhooks';
+import { savedReplies } from './replies';
 
 // The production write path on this machine: one item per bundle, and an optimiser that runs a second later.
 const { store, table } = memoryCity({
@@ -33,6 +34,7 @@ const engine = service(store, { planning: 'async', photos: { uploadUrl: photoUrl
 const bill = new Map<string, CostDay>();
 const run = platform(engine, store, {
   cell: { id: 'local', region: 'this computer', tenants: TENANT_IDS }, side, flags, sendHook: sendOverHttps(true), localHooks: true,
+  ...(process.env.CLAUDE_REPLIES && savedReplies(process.env.CLAUDE_REPLIES)),
   metered: tenant => [...bill].filter(([k]) => k.startsWith(tenant + '|')).map(([, x]) => x),
 });
 createServer(async (req, res) => {

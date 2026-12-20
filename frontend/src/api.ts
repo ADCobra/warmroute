@@ -74,6 +74,10 @@ export function onTrace(fn: () => void) {
 const CHANGES = /^\/(bundles\/[^/]+\/(claim|pickup|deliver|release|photo)|inbox\/[^/]+\/(confirm|dismiss)|integrations\/.+|sync)$/;
 const changed = new Set<() => void>();
 
+/** AWS was too busy to start the request (a new account runs 10 at once). Nothing ran, so asking again is safe. */
+const tooBusy = (status: number, text: string) => (status === 503 || status === 429) && !text.includes('"error"');
+const BUSY_TRIES = 9;
+
 async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
   const t0 = performance.now();
   const payload = body ? JSON.stringify(body) : undefined;
@@ -88,18 +92,25 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
     header = (n) => res.headers[n] ?? null;
   } else {
     let res: Response;
-    try {
-      res = await fetch(`${apiUrl()}${path}`, {
-        method,
-        headers: { ...(payload ? { 'Content-Type': 'application/json' } : {}), 'x-warmroute-sandbox': sandbox, ...identityHeaders() },
-        body: payload,
-      });
-    } catch {
-      throw new OfflineError(); // no connection
+    // Reads, and writes with a request id, can be repeated without counting twice.
+    const repeatable = method === 'GET' || !!(body as { requestId?: string } | undefined)?.requestId;
+    for (let n = 1; ; n++) {
+      try {
+        res = await fetch(`${apiUrl()}${path}`, {
+          method,
+          headers: { ...(payload ? { 'Content-Type': 'application/json' } : {}), 'x-warmroute-sandbox': sandbox, ...identityHeaders() },
+          body: payload,
+        });
+      } catch {
+        throw new OfflineError(); // no connection
+      }
+      status = res.status;
+      text = await res.text();
+      if (!repeatable || n >= BUSY_TRIES || !tooBusy(status, text)) break;
+      // Wait a little longer each time, at random, so that everyone does not come back together.
+      await new Promise((r) => setTimeout(r, 100 + Math.random() * Math.min(2500, 250 * 2 ** n)));
     }
-    status = res.status;
-    text = await res.text();
-    header = (n) => res.headers.get(n);
+    header = (name) => res.headers.get(name);
   }
   if (method === 'POST' || header('x-wr-attempts') !== '1' || status !== 200) {
     traces.unshift({

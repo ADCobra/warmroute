@@ -8,7 +8,8 @@ let t0 = 0;
 const now = () => (vt.clock.t - t0) / 1000;
 const raf = () => new Promise((r) => requestAnimationFrame(r));
 const wait = (s) => new Promise((r) => setTimeout(r, s * 1000));
-const until = async (f, what, s = 40) => { const end = vt.clock.t + s * 1000; for (;;) { const v = f(); if (v) return v; if (vt.clock.t > end) throw new Error('Waited too long for ' + what); await raf(); } };
+const until = async (f, what, s = 40) => { const hold = window.__LIVE && film.started; if (hold) holds++; try { return await reach(f, what, s); } finally { if (hold) holds--; } };
+const reach = async (f, what, s) => { const end = vt.clock.t + s * 1000; for (;;) { const v = f(); if (v) return v; if (vt.clock.t > end) throw new Error('Waited too long for ' + what); await raf(); } };
 const at = async (s) => { while (now() < s - 0.001) await raf(); };
 const line = (i, plus = 0) => at(P.lines[i].start + plus);
 const sfx = (name, gain = 1) => film.sfx.push({ name, gain, t: Math.max(0, now()) });
@@ -24,7 +25,9 @@ const hide = (n, s = .4, dy = -18) => tween(s, (x) => { n.style.opacity = 1 - x;
 
 /** The recorder holds a frame while a map is still fetching tiles, so the film never shows a hole in the map. */
 const maps = new Set();
-film.busy = () => [...maps].some((m) => { try { return !m.areTilesLoaded(); } catch { return false; } });
+/* On the live site the recorder stands still while AWS answers, so waits take less film time than they did for real. */
+let holds = 0;
+film.busy = () => holds > 0 || [...maps].some((m) => { try { return !m.areTilesLoaded(); } catch { return false; } });
 
 /* ---------- Windows with the real app inside ---------- */
 class View {
@@ -34,7 +37,7 @@ class View {
     this.frame = $('iframe', this.node); this.cam = { x: 0, y: 0, s: 1 }; this.node.style.opacity = 0;
   }
   async open(hash, css = '', demo = P.id) {
-    this.frame.src = `/index.html?demo=film-${demo}#/${hash}`;
+    this.frame.src = `/index.html?demo=film${window.__RUN || ''}-${demo}#/${hash}`;
     await until(() => this.doc?.querySelector('#root > *') && this.doc.styleSheets.length, 'the app');
     this.css(css); return this;
   }
@@ -89,7 +92,7 @@ class View {
     for (; f; f = f.return) for (let h = f.memoizedState; h; h = h.next) { const m = h.memoizedState?.current; if (m?.easeTo && m.getBearing) return m; }
     return null;
   }
-  async mapReady() { const m = await until(() => this.map(), 'the map'); maps.add(m); m.on('webglcontextlost', () => { film.error = `${P.id}: the map lost its graphics context`; }); await until(() => m.getLayer('wr-columns') || m.getSource('wr-lines'), 'map layers'); await until(() => m.areTilesLoaded(), 'map tiles'); await wait(1.2); await until(() => m.areTilesLoaded(), 'map tiles'); return m; }
+  async mapReady() { const m = await until(() => this.map(), 'the map'); maps.add(m); m.on('webglcontextlost', () => { film.error = `${P.id}: the map lost its graphics context`; }); await until(() => m.getLayer('wr-columns') || m.getSource('wr-lines'), 'map layers'); await until(() => m.areTilesLoaded(), 'map tiles', 150); await wait(1.2); await until(() => m.areTilesLoaded(), 'map tiles', 150); return m; }
 }
 let cur = [1500, 900];
 async function point(x, y, s = .7) {
@@ -139,7 +142,7 @@ const skipTour = () => localStorage.setItem('warmroute.tourStep', '99');
 
 const scenes = {};
 window.__scenes = scenes;
-async function start() { t0 = vt.clock.t; words(); scenes[P.id].play().then(() => { film.done = true; }, (e) => { film.error = `${P.id}: ${e.message}`; }); }
+async function start() { film.started = true; t0 = vt.clock.t; words(); scenes[P.id].play().then(() => { film.done = true; }, (e) => { film.error = `${P.id}: ${e.message}`; }); }
 const load = async () => {
   await document.fonts.ready; await Promise.all(["400 20px 'Archivo Black'", "600 20px 'Inter V'", "400 20px 'JB Mono'", "700 20px 'JB Mono'"].map((f) => document.fonts.load(f)));
   Object.assign(scenes, (await import('/stage/scenes.js')).default({ P, FACTS, W, H, $, set, el, show, hide, tween, ease, mix, wait, until, at, line, now, raf, sfx, View, point, noCursor, ripple, ring, unring, note, enter, leave, HOME, APP, PHONE, skipTour, film, snow: (v) => { snowLevel = v; } }));
